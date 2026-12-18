@@ -1,75 +1,87 @@
 /**
  * 主题：[data-theme="dark"] / [data-theme="light"] 语义色覆盖。
- * index.html 默认 data-theme="dark"，T04 的 useTheme 负责切换。
+ *
+ * 色值严格取自 PRD §5.4：
+ * - 深色：背景 #121212、面板 #181818、悬浮 #282828、强调色 #1DB954、
+ *         主文字 #FFFFFF、次文字 #B3B3B3；
+ * - 浅色：背景 #FFFFFF、面板 #F7F7F7、悬浮 #EFEFEF、强调色 #1DB954、
+ *         主文字 #191414、次文字 #6A6A6A。
+ *
+ * `index.html` 默认 `data-theme="dark"`，由 `composables/useTheme.ts` 切换。
+ * 「跟随系统」时 useTheme 会把 data-theme 解析成 dark / light 之一。
  */
 
 :root,
 [data-theme='dark'] {
   color-scheme: dark;
 
-  --color-bg-app: #121316;
-  --color-bg-surface: #1a1c20;
-  --color-bg-elevated: #22252b;
-  --color-bg-hover: #2a2e36;
-  --color-bg-active: #333844;
-  --color-bg-input: #16181c;
+  --color-bg-app: #121212;
+  --color-bg-surface: #181818;
+  --color-bg-elevated: #202020;
+  --color-bg-hover: #282828;
+  --color-bg-active: #333333;
+  --color-bg-input: #1a1a1a;
+  --color-bg-selected: rgba(29, 185, 84, 0.14);
 
-  --color-border: #2c3038;
-  --color-border-strong: #3b404b;
+  --color-border: #282828;
+  --color-border-strong: #3a3a3a;
 
-  --color-text-primary: #eceef2;
-  --color-text-secondary: #a7adb9;
-  --color-text-tertiary: #767d8b;
-  --color-text-inverse: #121316;
+  --color-text-primary: #ffffff;
+  --color-text-secondary: #b3b3b3;
+  --color-text-tertiary: #7a7a7a;
+  --color-text-inverse: #121212;
 
-  --color-accent: #6d7cff;
-  --color-accent-hover: #8592ff;
-  --color-accent-soft: rgba(109, 124, 255, 0.16);
+  --color-accent: #1db954;
+  --color-accent-hover: #1ed760;
+  --color-accent-soft: rgba(29, 185, 84, 0.16);
+  --color-accent-contrast: #0b0b0b;
 
-  --color-success: #3fbf7f;
-  --color-warning: #e0a93b;
+  --color-success: #1db954;
+  --color-warning: #f5a623;
   --color-danger: #e5484d;
   --color-danger-soft: rgba(229, 72, 77, 0.16);
 
   --color-scrollbar-track: transparent;
-  --color-scrollbar-thumb: #343945;
-  --color-scrollbar-thumb-hover: #454b59;
+  --color-scrollbar-thumb: #3a3a3a;
+  --color-scrollbar-thumb-hover: #4d4d4d;
 
-  --color-overlay: rgba(0, 0, 0, 0.55);
-  --color-shadow: rgba(0, 0, 0, 0.45);
+  --color-overlay: rgba(0, 0, 0, 0.6);
+  --color-shadow: rgba(0, 0, 0, 0.5);
 }
 
 [data-theme='light'] {
   color-scheme: light;
 
-  --color-bg-app: #f6f7f9;
-  --color-bg-surface: #ffffff;
+  --color-bg-app: #ffffff;
+  --color-bg-surface: #f7f7f7;
   --color-bg-elevated: #ffffff;
-  --color-bg-hover: #eef0f4;
-  --color-bg-active: #e3e6ec;
-  --color-bg-input: #f1f3f6;
+  --color-bg-hover: #efefef;
+  --color-bg-active: #e4e4e4;
+  --color-bg-input: #f2f2f2;
+  --color-bg-selected: rgba(29, 185, 84, 0.14);
 
-  --color-border: #dfe2e8;
-  --color-border-strong: #c6cbd4;
+  --color-border: #e5e5e5;
+  --color-border-strong: #d4d4d4;
 
-  --color-text-primary: #1c1f24;
-  --color-text-secondary: #555d6b;
-  --color-text-tertiary: #8b93a1;
+  --color-text-primary: #191414;
+  --color-text-secondary: #6a6a6a;
+  --color-text-tertiary: #8e8e8e;
   --color-text-inverse: #ffffff;
 
-  --color-accent: #4b5bd6;
-  --color-accent-hover: #3c4bc4;
-  --color-accent-soft: rgba(75, 91, 214, 0.12);
+  --color-accent: #1db954;
+  --color-accent-hover: #1aa34a;
+  --color-accent-soft: rgba(29, 185, 84, 0.14);
+  --color-accent-contrast: #0b0b0b;
 
-  --color-success: #1f9d5c;
+  --color-success: #1aa34a;
   --color-warning: #b97d12;
   --color-danger: #cf3b40;
   --color-danger-soft: rgba(207, 59, 64, 0.12);
 
   --color-scrollbar-track: transparent;
-  --color-scrollbar-thumb: #c9ced7;
-  --color-scrollbar-thumb-hover: #aeb5c1;
+  --color-scrollbar-thumb: #cfcfcf;
+  --color-scrollbar-thumb-hover: #b5b5b5;
 
-  --color-overlay: rgba(15, 18, 24, 0.4);
-  --color-shadow: rgba(15, 18, 24, 0.12);
+  --color-overlay: rgba(25, 20, 20, 0.4);
+  --color-shadow: rgba(25, 20, 20, 0.12);
 }

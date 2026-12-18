@@ -1,85 +1,95 @@
 <script setup lang="ts">
 /**
- * 根组件（T01 空壳）。
+ * 应用根组件。
  *
- * T01 验收只要求：窗口能打开、Vue 挂载成功、`get_version` 命令可调用并返回。
- * 真实的 MainLayout / 路由 / 全局容器由 T04 实现。
+ * 职责：
+ * - 挂载三段式主布局（内部含 `router-view`）；
+ * - 挂载全局浮层容器：弹层宿主（ModalHost）、右键菜单、Toast；
+ * - 启动时：主题、快捷键、事件订阅、设置 / 播放 / 歌单 / 音乐源的首次拉取，
+ *   以及文件关联传入路径的导入。
  */
-import { onMounted, ref } from 'vue';
+import { onMounted } from 'vue';
 
-import { invokeCommand } from '@/api/ipc';
+import MainLayout from '@/components/layout/MainLayout.vue';
+import ModalHost from '@/components/layout/ModalHost.vue';
+import Toast from '@/components/common/Toast.vue';
+import ContextMenu from '@/components/common/ContextMenu.vue';
+import * as settingsApi from '@/api/settings';
+import { dispatchContextMenuItem } from '@/composables/useContextMenu';
+import { useShortcuts } from '@/composables/useShortcuts';
+import { useTheme } from '@/composables/useTheme';
+import { useLibraryStore } from '@/stores/library';
+import { usePlaybackStore } from '@/stores/playback';
+import { usePlaylistStore } from '@/stores/playlist';
+import { useSettingsStore } from '@/stores/settings';
+import { useUiStore } from '@/stores/ui';
+import type { ContextMenuItem } from '@/stores/ui';
 
-const version = ref('');
-const errorMessage = ref('');
-const loading = ref(true);
+const uiStore = useUiStore();
+const settingsStore = useSettingsStore();
+const libraryStore = useLibraryStore();
+const playbackStore = usePlaybackStore();
+const playlistStore = usePlaylistStore();
 
-onMounted(async () => {
+// 主题（写 <html data-theme>）与应用内快捷键：全局只需注册一次
+useTheme();
+useShortcuts();
+
+function messageOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function onMenuTrigger(item: ContextMenuItem): void {
+  dispatchContextMenuItem(item);
+}
+
+/** 启动引导：单项失败不阻塞界面，只提示。 */
+async function bootstrap(): Promise<void> {
+  settingsStore.bindEvents();
+  libraryStore.bindEvents();
+  playbackStore.bindEvents();
+
   try {
-    version.value = await invokeCommand('get_version');
+    await settingsStore.load();
   } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : String(err);
-  } finally {
-    loading.value = false;
+    uiStore.toast(`读取设置失败：${messageOf(err)}`, 'warning');
   }
+
+  const tasks: Promise<unknown>[] = [
+    playbackStore.pullSnapshot(),
+    playbackStore.refreshQueue(),
+    playlistStore.load(),
+    libraryStore.loadFolders(),
+    libraryStore.pullScanProgress(),
+  ];
+  const results = await Promise.allSettled(tasks);
+  for (const result of results) {
+    if (result.status === 'rejected') {
+      uiStore.toast(`初始化失败：${messageOf(result.reason)}`, 'warning');
+      break;
+    }
+  }
+
+  try {
+    const paths = await settingsApi.takeLaunchFiles();
+    if (paths.length > 0) {
+      const imported = await settingsApi.importDroppedPaths(paths);
+      uiStore.toast(`已导入 ${imported.imported} 个文件`, 'success');
+      await libraryStore.refresh();
+    }
+  } catch {
+    // 没有文件关联传入时命令可能不可用，静默忽略
+  }
+}
+
+onMounted(() => {
+  void bootstrap();
 });
 </script>
 
 <template>
-  <main class="boot">
-    <h1 class="boot__title">静听</h1>
-    <p class="boot__subtitle">LocalMusicPlayer · 纯本地、零联网</p>
-
-    <p v-if="loading" class="boot__status">正在读取版本信息…</p>
-    <p v-else-if="errorMessage" class="boot__status boot__status--error">
-      读取版本失败：{{ errorMessage }}
-    </p>
-    <p v-else class="boot__status">后端已连接 · 版本 {{ version }}</p>
-
-    <p class="boot__hint">T01 工程骨架就绪，界面将在后续任务中实现。</p>
-  </main>
+  <MainLayout />
+  <ModalHost />
+  <ContextMenu @trigger="onMenuTrigger" />
+  <Toast />
 </template>
-
-<style scoped>
-.boot {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: var(--space-3);
-  height: 100%;
-  padding: var(--space-8);
-  text-align: center;
-}
-
-.boot__title {
-  font-size: var(--font-size-2xl);
-  font-weight: 600;
-  letter-spacing: 0.12em;
-}
-
-.boot__subtitle {
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-md);
-}
-
-.boot__status {
-  margin-top: var(--space-4);
-  padding: var(--space-2) var(--space-4);
-  background-color: var(--color-bg-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  color: var(--color-text-primary);
-  font-size: var(--font-size-base);
-}
-
-.boot__status--error {
-  background-color: var(--color-danger-soft);
-  border-color: var(--color-danger);
-  color: var(--color-danger);
-}
-
-.boot__hint {
-  color: var(--color-text-tertiary);
-  font-size: var(--font-size-sm);
-}
-</style>
