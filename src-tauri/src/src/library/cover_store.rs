@@ -393,9 +393,11 @@ mod tests {
         let store = CoverStore::new(dir.path().join("covers"), 1 << 20).unwrap();
         let track = dir.path().join("a.mp3");
         std::fs::write(&track, b"not audio").unwrap();
-        // 内嵌封面读取会因文件不是音频而报错，这里只关心「无同目录封面」。
+        // 内嵌封面读取会因文件不是音频而失败（`extract_for_track` 内部已吞掉该错误），
+        // 同目录也没有封面文件，因此必须返回 `None`。
         let folder = find_folder_cover(&track);
         assert!(folder.is_none());
+        assert!(store.extract_for_track(&track).unwrap().is_none());
     }
 
     #[test]

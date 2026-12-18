@@ -201,7 +201,8 @@ fn track_sort(spec: &ViewSpec) -> (&'static str, ValueKind) {
 /// 专辑视图的排序表达式。
 fn album_sort(spec: &ViewSpec) -> (&'static str, ValueKind) {
     match spec.sort {
-        SortKey::Title | SortKey::TrackNo => ("al.title_sort", ValueKind::Text),
+        // 专辑列表里 Album / Title / TrackNo 语义都是「按专辑名」。
+        SortKey::Title | SortKey::Album | SortKey::TrackNo => ("al.title_sort", ValueKind::Text),
         SortKey::Artist => ("ar.name_sort", ValueKind::Text),
         SortKey::Year => ("COALESCE(al.year, 0)", ValueKind::Int),
         SortKey::Duration => ("al.duration_ms", ValueKind::Int),

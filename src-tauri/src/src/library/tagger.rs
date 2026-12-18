@@ -61,6 +61,9 @@ fn codec_of(file_type: FileType) -> String {
         FileType::Wav => "wav",
         FileType::WavPack => "wavpack",
         FileType::Custom(name) => name,
+        // lofty 把 `FileType` 标记为 non_exhaustive：未来新增变体时这里必须兜底，
+        // 统一落到稳定的 "unknown"，避免新格式被误报成某种已知编码。
+        _ => "unknown",
     };
     name.to_string()
 }
@@ -290,10 +293,18 @@ pub fn write_tags(path: &Path, patch: &TagPatch) -> AppResult<()> {
     }
 
     {
-        let tag = tagged
-            .primary_tag_mut()
-            .or_else(|| tagged.first_tag_mut())
-            .ok_or_else(|| AppError::Tag("无法获取可写标签".to_string()))?;
+        // 不能写成 `primary_tag_mut().or_else(|| first_tag_mut())`：`or_else` 的
+        // 闭包会再次捕获 `tagged`，与前一次可变借用冲突（E0499）。
+        // 先用一次不可变借用判断，再在互斥的两个分支里各取一次可变借用。
+        let has_primary = tagged.primary_tag().is_some();
+        let writable = if has_primary {
+            tagged.primary_tag_mut()
+        } else {
+            tagged.first_tag_mut()
+        };
+        let Some(tag) = writable else {
+            return Err(AppError::Tag("无法获取可写标签".to_string()));
+        };
 
         apply_patch_to_tag(tag, patch);
     }

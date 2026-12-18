@@ -108,14 +108,14 @@ mod tests {
         record(&conn, id, 1_000, 10).unwrap();
         record(&conn, id, 2_000, 20).unwrap();
 
-        let (count, last): (i64, i64) = conn
+        let (play_count, last): (i64, i64) = conn
             .query_row(
                 "SELECT play_count, last_played_at FROM track WHERE id = ?1",
                 params![id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
-        assert_eq!(count, 2);
+        assert_eq!(play_count, 2);
         assert_eq!(last, 20);
         assert_eq!(count(&conn).unwrap(), 2);
     }
@@ -171,6 +171,6 @@ mod tests {
             .unwrap();
         assert_eq!(removed, 7);
         assert_eq!(count(&conn).unwrap(), 3);
-        assert!(prune(&conn).unwrap() == 0);
+        assert_eq!(prune(&conn).unwrap(), 0);
     }
 }

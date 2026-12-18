@@ -49,7 +49,7 @@ pub fn extension_of(path: &Path) -> Option<String> {
 /// 判断扩展名是否受支持。
 pub fn is_supported(path: &Path, extensions: &[String]) -> bool {
     match extension_of(path) {
-        Some(ext) => extensions.iter().any(|allowed| *allowed == ext),
+        Some(ext) => extensions.contains(&ext),
         None => false,
     }
 }
@@ -80,8 +80,24 @@ fn to_unix_ms(time: SystemTime) -> i64 {
     }
 }
 
-/// 由 `std::fs::Metadata` 构造 [`FileEntry`]。
+/// 由 `std::fs::Metadata` 构造 [`FileEntry`]（单文件分支用）。
 pub fn entry_from_metadata(path: PathBuf, metadata: &std::fs::Metadata) -> FileEntry {
+    let mtime = metadata.modified().map(to_unix_ms).unwrap_or(0);
+    let ctime = metadata.created().map(to_unix_ms).unwrap_or(mtime);
+    FileEntry {
+        path,
+        file_size: metadata.len(),
+        mtime,
+        ctime,
+    }
+}
+
+/// 由 `walkdir::Metadata` 构造 [`FileEntry`]（目录遍历分支用）。
+///
+/// walkdir 3 的 `Metadata` 是 `std::fs::Metadata` 的**独立副本类型**（不互通），
+/// 但 `len` / `modified` / `created` 三个方法语义一致，因此单独包一层，
+/// 避免为了类型统一而对每个文件多发一次 `stat` 系统调用。
+fn entry_from_walkdir(path: PathBuf, metadata: &walkdir::Metadata) -> FileEntry {
     let mtime = metadata.modified().map(to_unix_ms).unwrap_or(0);
     let ctime = metadata.created().map(to_unix_ms).unwrap_or(mtime);
     FileEntry {
@@ -165,7 +181,7 @@ where
         };
 
         discovered += 1;
-        if !on_entry(entry_from_metadata(path.to_path_buf(), &metadata)) {
+        if !on_entry(entry_from_walkdir(path.to_path_buf(), &metadata)) {
             break;
         }
     }

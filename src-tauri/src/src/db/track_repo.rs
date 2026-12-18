@@ -468,10 +468,7 @@ pub fn apply_tag_patch(conn: &Connection, id: i64, patch: &TagPatch, now: i64) -
         )?;
     }
 
-    let title_sort = patch
-        .title
-        .as_deref()
-        .map(|title| crate::db::sort_key(title));
+    let title_sort = patch.title.as_deref().map(crate::db::sort_key);
 
     conn.execute(
         "UPDATE track SET
@@ -649,7 +646,7 @@ pub fn blank_row(path: &Path) -> TrackRow {
     let normalized = crate::db::normalize_path(path);
     TrackRow {
         source_id: None,
-        path: Path::from(&normalized).to_path_buf(),
+        path: Path::new(&normalized).to_path_buf(),
         path_hash: crate::db::path_hash(&normalized),
         file_size: 0,
         mtime: 0,

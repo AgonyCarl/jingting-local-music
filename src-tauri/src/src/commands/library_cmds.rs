@@ -90,7 +90,7 @@ pub fn add_source_folders(
         let text = canonical.to_string_lossy().to_string();
         let inserted = state
             .db
-            .write_tx(move |tx| source_repo::add(&**tx, &text, now))?;
+            .write_tx(move |tx| source_repo::add(tx, &text, now))?;
         match inserted {
             Some(id) => {
                 added_ids.push(id);
@@ -147,16 +147,16 @@ pub fn remove_source_folder(
 ) -> AppResult<()> {
     state.db.write_tx(move |tx| {
         if remove_tracks {
-            track_repo::delete_by_source(&**tx, id)?;
+            track_repo::delete_by_source(tx, id)?;
         } else {
             tx.execute(
                 "UPDATE track SET source_id = NULL WHERE source_id = ?1",
                 rusqlite::params![id],
             )?;
         }
-        source_repo::remove(&**tx, id)?;
-        album_repo::recount_all(&**tx)?;
-        artist_repo::recount_all(&**tx)?;
+        source_repo::remove(tx, id)?;
+        album_repo::recount_all(tx)?;
+        artist_repo::recount_all(tx)?;
         Ok(())
     })?;
     state.refresh_watch_folders();
@@ -358,7 +358,7 @@ pub fn set_favorite(state: State<'_, AppState>, track_id: i64, favorite: bool) -
     let now = now_ms();
     state
         .db
-        .write_tx(move |tx| track_repo::set_favorite(&**tx, track_id, favorite, now))
+        .write_tx(move |tx| track_repo::set_favorite(tx, track_id, favorite, now))
 }
 
 /// 设置评分（0~5）。
@@ -367,7 +367,7 @@ pub fn set_rating(state: State<'_, AppState>, track_id: i64, rating: u8) -> AppR
     let now = now_ms();
     state
         .db
-        .write_tx(move |tx| track_repo::set_rating(&**tx, track_id, rating, now))
+        .write_tx(move |tx| track_repo::set_rating(tx, track_id, rating, now))
 }
 
 /// 更新单曲标签，返回更新后的曲目。
@@ -391,7 +391,7 @@ pub fn update_track_tags(
 
     state
         .db
-        .write_tx(move |tx| track_repo::apply_tag_patch(&**tx, track_id, &patch, now))?;
+        .write_tx(move |tx| track_repo::apply_tag_patch(tx, track_id, &patch, now))?;
 
     state
         .db
@@ -435,7 +435,7 @@ pub async fn batch_update_tags(
         let owned = patch.clone();
         match state
             .db
-            .write_tx(move |tx| track_repo::apply_tag_patch(&**tx, track_id, &owned, now))
+            .write_tx(move |tx| track_repo::apply_tag_patch(tx, track_id, &owned, now))
         {
             Ok(()) => updated += 1,
             Err(err) => tracing::warn!(error = %err, track_id, "更新标签失败，已跳过"),
@@ -572,7 +572,7 @@ pub fn save_manual_lyrics(
     let lrc_text = lrc_path.to_string_lossy().to_string();
     state
         .db
-        .write_tx(move |tx| track_repo::set_lrc_path(&**tx, track_id, Some(&lrc_text), now))?;
+        .write_tx(move |tx| track_repo::set_lrc_path(tx, track_id, Some(&lrc_text), now))?;
     Ok(())
 }
 
