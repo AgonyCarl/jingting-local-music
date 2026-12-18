@@ -17,8 +17,9 @@ body,
   padding: 0;
 }
 
+/* PRD §5.4：基础字号 14px（--font-size-md），标题 20px（--font-size-xl）。 */
 html {
-  font-size: var(--font-size-base);
+  font-size: var(--font-size-md);
   -webkit-text-size-adjust: 100%;
 }
 
