@@ -114,8 +114,10 @@ mod tests {
             [],
         )
         .unwrap();
+
+        // trigram 分词器按 3 字符滑窗建索引：≥3 字符的子串必须命中。
         let mut stmt = conn
-            .prepare("SELECT track_id FROM track_fts WHERE track_fts MATCH '\"杰伦\"'")
+            .prepare("SELECT track_id FROM track_fts WHERE track_fts MATCH '\"周杰伦\"'")
             .unwrap();
         let rows: Vec<i64> = stmt
             .query_map([], |r| r.get(0))
@@ -123,6 +125,18 @@ mod tests {
             .map(|r| r.unwrap())
             .collect();
         assert_eq!(rows, vec![1]);
+
+        // <3 字符无法切词，必然落空——这正是 `search_repo::MIN_TRIGRAM_LEN`
+        // 存在的原因（短查询必须回退到 `LIKE 'x%'` 前缀匹配）。
+        let mut stmt = conn
+            .prepare("SELECT track_id FROM track_fts WHERE track_fts MATCH '\"杰伦\"'")
+            .unwrap();
+        let short: Vec<i64> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert!(short.is_empty(), "trigram 不应匹配 <3 字符的短语");
     }
 
     #[test]

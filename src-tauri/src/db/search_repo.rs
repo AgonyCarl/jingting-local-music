@@ -342,7 +342,10 @@ mod tests {
         seed(&conn);
         remove_row(&conn, 2).unwrap();
         assert_eq!(indexed_count(&conn).unwrap(), 2);
-        assert_eq!(search_track_ids(&conn, "稻香", 10).unwrap().len(), 0);
+        // 必须用 ≥3 字符的词验证：2 字符走的是 `LIKE` 回退路径，查的是
+        // `track` 真实表而非 FTS，无法反映 FTS 行是否被删。
+        assert!(search_track_ids(&conn, "魔杰座", 10).unwrap().is_empty());
+        assert_eq!(search_track_ids(&conn, "周杰伦", 10).unwrap(), vec![1]);
     }
 
     #[test]

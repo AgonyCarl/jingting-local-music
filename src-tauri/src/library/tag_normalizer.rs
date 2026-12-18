@@ -19,6 +19,55 @@ pub struct TagNormalizer;
 /// GB18030 是 GBK 的超集，放在首位；Big5 用于繁体标签。
 const CANDIDATE_ENCODINGS: [&Encoding; 2] = [encoding_rs::GB18030, encoding_rs::BIG5];
 
+/// 判定一个字符是否「可能是中文标签里会出现的非 ASCII 字符」。
+///
+/// 只放行 CJK 统一表意文字（及扩展 A / 兼容区）、CJK 标点与全角形式；
+/// 私用区（U+E000..U+F8FF）、拉丁扩展、未分配码位一律视为**误码特征**。
+fn is_plausible_cjk_punctuation_or_ideograph(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x3000..=0x303F      // CJK 符号与标点
+        | 0x3400..=0x4DBF    // CJK 扩展 A
+        | 0x4E00..=0x9FFF    // CJK 统一表意文字
+        | 0xF900..=0xFAFF    // CJK 兼容表意文字
+        | 0xFF00..=0xFFEF    // 半角 / 全角形式
+    )
+}
+
+/// 判定一次解码结果是否「像正常的中文标签」。
+///
+/// 这是区分 GB18030 与 Big5 的关键：**GB18030 是 GBK 的超集，几乎任何
+/// `0xA1..=0xFE` 双字节序列都能被它「成功」解码**，把 Big5 字节喂给它会得到
+/// 一串看似中文、实则包含私用区 / 拉丁扩展字符的错字（实测 Big5 的「陳奕迅」
+/// 会被解成 `朝\u{E070}ǔ`）。因此除「无替换符」（由严格解码保证）之外，还要求：
+///
+/// - 所有非 ASCII 字符都落在「中文标签可能出现」的码位区间内；
+/// - 非 ASCII 字符里 CJK 统一表意文字占比 > 30%。
+fn looks_like_chinese(decoded: &str) -> bool {
+    let mut non_ascii: usize = 0;
+    let mut ideographs: usize = 0;
+
+    for ch in decoded.chars() {
+        if ch.is_ascii() || ch.is_whitespace() {
+            continue;
+        }
+        non_ascii += 1;
+        if !is_plausible_cjk_punctuation_or_ideograph(ch) {
+            // 私用区 / 拉丁扩展 / 未分配码位：几乎可以断定选错了编码。
+            return false;
+        }
+        if pinyin::is_cjk(ch) {
+            ideographs += 1;
+        }
+    }
+
+    if non_ascii == 0 {
+        return false;
+    }
+    // 占比用整数运算避免浮点：ideographs / non_ascii > 0.3 ⟺ ideographs * 10 > non_ascii * 3
+    ideographs * 10 > non_ascii * 3
+}
+
 impl TagNormalizer {
     /// 修复乱码。
     ///
@@ -44,7 +93,7 @@ impl TagNormalizer {
 
         for encoding in CANDIDATE_ENCODINGS {
             if let Some(decoded) = Self::try_decode(&bytes, encoding) {
-                if decoded.chars().any(pinyin::is_cjk) {
+                if looks_like_chinese(&decoded) {
                     return (decoded, encoding.name());
                 }
             }

@@ -704,6 +704,19 @@ mod tests {
         row
     }
 
+    /// 插入一个音乐源。
+    ///
+    /// `track.source_id` 带外键约束（`REFERENCES source_folder(id)`），测试里
+    /// 手工指定 `source_id` 之前必须先有对应的源行，否则 `foreign_keys = ON`
+    /// 会直接报 `SQLITE_CONSTRAINT_FOREIGNKEY`。
+    fn add_source(conn: &Connection, id: i64, path: &str) {
+        conn.execute(
+            "INSERT INTO source_folder (id, path, added_at, enabled) VALUES (?1, ?2, 0, 1)",
+            params![id, path],
+        )
+        .unwrap();
+    }
+
     #[test]
     fn upsert_inserts_then_updates_same_path() {
         let conn = migrated();
@@ -788,6 +801,7 @@ mod tests {
     #[test]
     fn existing_snapshot_filters_by_source() {
         let conn = migrated();
+        add_source(&conn, 7, "d:\\music");
         let mut row = sample_row("d:\\a.mp3", "A", "X", "Y");
         row.source_id = Some(7);
         upsert_batch(&conn, &[row], 1).unwrap();
@@ -958,6 +972,7 @@ mod tests {
     #[test]
     fn delete_by_source_removes_only_that_source() {
         let conn = migrated();
+        add_source(&conn, 3, "d:\\music");
         let mut a = sample_row("d:\\a.mp3", "A", "X", "Y");
         a.source_id = Some(3);
         upsert_batch(&conn, &[a], 1).unwrap();

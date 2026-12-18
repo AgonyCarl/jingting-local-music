@@ -117,7 +117,8 @@ mod tests {
     #[test]
     fn initials_of_a_name() {
         assert_eq!(initials("周杰伦"), "ZJL");
-        assert_eq!(initials("未知艺术家"), "WYZJ");
+        // 未 wèi / 知 zhī / 艺 yì / 术 shù / 家 jiā → W Z Y S J
+        assert_eq!(initials("未知艺术家"), "WZYSJ");
     }
 
     #[test]
