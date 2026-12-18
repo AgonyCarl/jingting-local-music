@@ -1,0 +1,532 @@
+classDiagram
+    direction TB
+
+    %% ============ 应用状态 ============
+    class AppState {
+        +Arc~AppPaths~ paths
+        +Arc~Db~ db
+        +Arc~PlaybackEngine~ engine
+        +Arc~Scanner~ scanner
+        +Arc~Watcher~ watcher
+        +Arc~CoverStore~ covers
+        +Arc~HotkeyManager~ hotkeys
+        +Arc~SettingsStore~ settings
+        +Arc~AppHandle~ handle
+    }
+
+    class AppPaths {
+        +PathBuf data_dir
+        +PathBuf db_file
+        +PathBuf cover_dir
+        +PathBuf log_dir
+        +PathBuf exe_dir
+        +bool portable
+        +fn resolve() AppPaths
+        +fn ensure_dirs() Result
+    }
+
+    %% ============ 数据访问层 ============
+    class Db {
+        +DbWriter writer
+        +ReadPool readers
+        +fn open(path: PathBuf) Result~Db~
+        +fn read() Result~PooledConn~
+        +fn write_tx() Result~WriteTx~
+        +fn migrate() Result
+        +fn optimize() Result
+    }
+
+    class DbWriter {
+        +Mutex~Connection~ conn
+        +Sender~WriteJob~ tx
+        +fn submit(job: WriteJob) Result
+        +fn flush() Result
+    }
+
+    class ReadPool {
+        +Vec~Connection~ conns
+        +Semaphore gate
+        +fn get() Result~Connection~
+    }
+
+    class WriteTx {
+        +Transaction~Connection~ tx
+        +fn commit() Result
+        +fn rollback() Result
+    }
+
+    class TrackRepo {
+        +fn upsert_batch(tx: WriteTx, rows: Vec~TrackRow~) Result
+        +fn delete_missing(tx: WriteTx, ids: Vec~i64~) Result
+        +fn get_by_id(id: i64) Result~Option~Track~~
+        +fn get_many(ids: Vec~i64~) Result~Vec~Track~~
+        +fn find_by_path(path: Path) Result~Option~Track~~
+        +fn set_favorite(id: i64, fav: bool) Result
+        +fn update_tags(id: i64, patch: TagPatch) Result
+        +fn count() Result~i64~
+    }
+
+    class ViewRepo {
+        +fn open_view(spec: ViewSpec) Result~ViewId~
+        +fn close_view(id: ViewId) Result
+        +fn count(view: ViewId) Result~i64~
+        +fn page(view: ViewId, cursor: Option~Cursor~, limit: u32) Result~Page~Track~~
+        +fn window(view: ViewId, offset: u32, limit: u32) Result~Vec~Track~~
+    }
+
+    class SearchRepo {
+        +fn search(query: str, limit: u32) Result~SearchResult~
+        +fn rebuild_fts() Result
+        +fn upsert_fts(tx: WriteTx, t: Track) Result
+    }
+
+    class PlaylistRepo {
+        +fn list() Result~Vec~Playlist~~
+        +fn create(name: str) Result~Playlist~
+        +fn rename(id: i64, name: str) Result
+        +fn delete(id: i64) Result
+        +fn add_tracks(id: i64, ids: Vec~i64~) Result
+        +fn remove_track(id: i64, track_id: i64) Result
+        +fn reorder(id: i64, track_id: i64, pos: u32) Result
+        +fn export_m3u(id: i64, path: Path) Result
+        +fn import_m3u(path: Path) Result~Playlist~~
+    }
+
+    class HistoryRepo {
+        +fn record(track_id: i64, played_ms: u64) Result
+        +fn recent(limit: u32) Result~Vec~Track~~
+        +fn clear() Result
+    }
+
+    class SettingsStore {
+        +fn get(key: str) Result~Option~Value~~
+        +fn set(key: str, value: Value) Result
+        +fn get_all() Result~Map~str,Value~~
+        +fn player_state() Result~PlayerState~~
+        +fn save_player_state(s: PlayerState) Result
+    }
+
+    %% ============ 库管理 / 扫描 ============
+    class Scanner {
+        +ScanState state: AtomicU8
+        +CancelToken cancel
+        +fn start_full(folders: Vec~PathBuf~) Result
+        +fn start_incremental(folders: Vec~PathBuf~) Result
+        +fn start_paths(paths: Vec~PathBuf~) Result
+        +fn cancel() void
+        +fn progress() ScanProgress
+    }
+
+    class Walker {
+        +fn walk(root: PathBuf) Receiver~FileEntry~
+    }
+
+    class FileEntry {
+        +PathBuf path
+        +u64 size
+        +i64 mtime_ms
+        +i64 ctime_ms
+    }
+
+    class Tagger {
+        +fn read(path: Path, opts: TagReadOptions) Result~RawTags~
+        +fn normalize(raw: RawTags) NormalizedTags
+        +fn write(path: Path, patch: TagPatch) Result
+        +fn probe_duration(path: Path) Result~AudioProps~
+    }
+
+    class TagNormalizer {
+        +fn fix_mojibake(s: str) str
+        +fn try_decode(bytes: Vec~u8~, enc: Encoding) Option~str~
+        +fn to_pinyin_initials(s: str) str
+        +fn sort_key(s: str) str
+    }
+
+    class CoverStore {
+        +LruCache~str, Bytes~ mem
+        +fn extract_for_track(track: Track) Result~Option~str~~
+        +fn extract_for_album(album_id: i64) Result~Option~str~~
+        +fn thumb(key: str, size: u32) Result~Bytes~
+        +fn evict(key: str) Result
+        +fn purge(keep_days: u32) Result
+    }
+
+    class Watcher {
+        +Vec~Debouncer~ debouncers
+        +fn watch(folders: Vec~PathBuf~) Result
+        +fn unwatch_all() void
+        +fn on_event(batch: Vec~FsEvent~) void
+    }
+
+    class DedupeService {
+        +fn partial_hash(path: Path) Result~Hash~~
+        +fn find_duplicates() Result~Vec~DupGroup~~
+    }
+
+    class MissingService {
+        +fn mark_missing() Result~u32~
+        +fn purge_missing() Result~u32~
+    }
+
+    class LrcService {
+        +fn load(track: Track) Result~Option~LrcDocument~~
+        +fn parse(text: str) LrcDocument
+        +fn save_manual(track_id: i64, text: str) Result
+    }
+
+    %% ============ 音频引擎 ============
+    class PlaybackEngine {
+        +EngineState state
+        +Arc~Queue~ queue
+        +Arc~DspChain~ dsp
+        +Arc~dyn AudioBackend~ backend
+        +fn new(ctx: EngineCtx) Result~Arc~PlaybackEngine~~
+        +fn play_track(track_id: i64) Result
+        +fn play_at(position_ms: u64) Result
+        +fn pause() Result
+        +fn resume() Result
+        +fn stop() Result
+        +fn seek(position_ms: u64) Result
+        +fn next() Result
+        +fn prev() Result
+        +fn set_volume(v: f32) Result
+        +fn set_muted(m: bool) Result
+        +fn set_play_mode(m: PlayMode) Result
+        +fn set_queue(ids: Vec~i64~, start: usize) Result
+        +fn enqueue_next(ids: Vec~i64~) Result
+        +fn append_queue(ids: Vec~i64~) Result
+        +fn remove_from_queue(pos: usize) Result
+        +fn move_queue_item(from: usize, to: usize) Result
+        +fn clear_queue() Result
+        +fn set_eq(cfg: EqConfig) Result
+        +fn set_tempo(t: f32) Result
+        +fn set_normalize(on: bool) Result
+        +fn snapshot() PlaybackSnapshot
+        +fn subscribe(cb: Box~Fn(PlaybackEvent)~) void
+    }
+
+    class EngineState {
+        +Mutex~EngineInner~ inner
+        +AtomicBool playing
+        +AtomicU64 position_ms
+        +AtomicU64 generation
+    }
+
+    class Queue {
+        +Vec~i64~ items
+        +usize cursor
+        +PlayMode mode
+        +Vec~usize~ shuffle_order
+        +fn next_index() Option~usize~
+        +fn prev_index() Option~usize~
+        +fn reshuffle(seed: u64) void
+    }
+
+    class Decoder {
+        <<trait>>
+        +fn open(path: Path) Result~Box~dyn Decoder~~ 
+        +fn next_packet() Result~Option~AudioBuffer~~
+        +fn seek(time: Duration, mode: SeekMode) Result~u64~
+        +fn props() AudioProps
+    }
+
+    class SymphoniaDecoder {
+        +MediaSourceStream source
+        +Box~dyn FormatReader~ format
+        +Box~dyn Decoder~ decoder
+        +u64 track_id
+    }
+
+    class ApeDecoderAdapter {
+        +ape_decoder::Decoder inner
+    }
+
+    class AudioBackend {
+        <<trait>>
+        +fn list_devices() Result~Vec~DeviceInfo~~
+        +fn open(cfg: OutputConfig) Result~Box~dyn OutputStream~~
+        +fn name() str
+    }
+
+    class CpalBackend {
+        +cpal::Host host
+    }
+
+    class WasapiBackend {
+        +wasapi::DeviceEnumerator enum_
+    }
+
+    class OutputStream {
+        <<trait>>
+        +fn play() Result
+        +fn pause() Result
+        +fn sample_rate() u32
+        +fn channels() u16
+    }
+
+    class DspChain {
+        +Equalizer eq
+        +Resampler resampler
+        +TimeStretcher stretcher
+        +LoudnessGain gain
+        +Limiter limiter
+        +fn process(in: AudioBuffer, out: AudioBuffer) void
+        +fn reconfigure(cfg: DspConfig) void
+    }
+
+    class Equalizer {
+        +[Biquad; 10] bands
+        +bool enabled
+        +fn set_gains(gains: [f32; 10]) void
+        +fn process(sample: f32, ch: usize) f32
+    }
+
+    class Biquad {
+        +f64 b0
+        +f64 b1
+        +f64 b2
+        +f64 a1
+        +f64 a2
+        +[f64; 2] z1
+        +[f64; 2] z2
+        +fn peaking(freq: f32, q: f32, gain_db: f32, sr: u32) Biquad
+        +fn tick(x: f64, ch: usize) f64
+    }
+
+    class Resampler {
+        +rubato::FftFixedInOut inner
+        +fn process(in: AudioBuffer) AudioBuffer
+    }
+
+    class TimeStretcher {
+        <<trait>>
+        +fn set_tempo(t: f32) void
+        +fn push(frames: AudioBuffer) void
+        +fn pull(n: usize) AudioBuffer
+        +fn flush() AudioBuffer
+    }
+
+    class WsolaStretcher {
+        +wsola::TimeStretch inner
+    }
+
+    class LoudnessGain {
+        +f32 target_lufs
+        +f32 track_gain_db
+        +bool enabled
+        +fn compute(track_lufs: f32) f32
+    }
+
+    class Limiter {
+        +f32 threshold
+        +f32 release
+        +fn tick(x: f32) f32
+    }
+
+    class PositionEstimator {
+        +Instant anchor_wall
+        +u64 anchor_pos_ms
+        +u32 latency_ms
+        +fn now() u64
+        +fn rebase(pos_ms: u64) void
+    }
+
+    %% ============ 桌面集成 ============
+    class TrayController {
+        +TrayIcon icon
+        +fn build(app: AppHandle) Result
+        +fn update_title(snapshot: PlaybackSnapshot) void
+        +fn set_menu_state(playing: bool) void
+    }
+
+    class HotkeyManager {
+        +Vec~RegisteredHotkey~ bindings
+        +fn register_all(cfg: Vec~HotkeyBinding~) Result
+        +fn unregister_all() void
+        +fn on_triggered(id: str) void
+    }
+
+    class CoverProtocol {
+        +Arc~CoverStore~ store
+        +fn handle(req: Request~Vec~u8~~) Response~Vec~u8~~
+    }
+
+    class CliArgs {
+        +Vec~PathBuf~ files
+        +bool mini
+        +bool silent
+        +fn parse() CliArgs
+    }
+
+    %% ============ DTO ============
+    class Track {
+        +i64 id
+        +String path
+        +String title
+        +String title_sort
+        +i64 artist_id
+        +String artist_name
+        +i64 album_id
+        +String album_title
+        +String genre
+        +Option~i32~ year
+        +Option~u32~ track_no
+        +Option~u32~ disc_no
+        +u64 duration_ms
+        +Option~u32~ bitrate
+        +Option~u32~ sample_rate
+        +Option~u16~ channels
+        +String format
+        +Option~String~ cover_key
+        +bool favorite
+        +u32 play_count
+        +u8 status
+    }
+
+    class Album {
+        +i64 id
+        +String title
+        +i64 artist_id
+        +String artist_name
+        +Option~i32~ year
+        +String genre
+        +Option~String~ cover_key
+        +u32 track_count
+        +u64 duration_ms
+    }
+
+    class Artist {
+        +i64 id
+        +String name
+        +String name_sort
+        +String name_pinyin
+        +Option~String~ cover_key
+        +u32 track_count
+        +u32 album_count
+    }
+
+    class Playlist {
+        +i64 id
+        +String name
+        +String description
+        +Option~String~ cover_key
+        +u32 track_count
+        +u64 duration_ms
+        +u32 sort_order
+    }
+
+    class PlaybackSnapshot {
+        +Option~i64~ track_id
+        +u64 position_ms
+        +u64 duration_ms
+        +bool playing
+        +f32 volume
+        +bool muted
+        +PlayMode mode
+        +u32 queue_len
+        +u32 queue_cursor
+        +f32 tempo
+        +bool eq_enabled
+        +bool normalize
+    }
+
+    class PlayMode {
+        <<enumeration>>
+        Sequence
+        LoopAll
+        LoopOne
+        Shuffle
+    }
+
+    class ScanProgress {
+        +u8 phase
+        +u64 discovered
+        +u64 processed
+        +u64 added
+        +u64 updated
+        +u64 removed
+        +u64 failed
+        +u64 elapsed_ms
+        +String current_path
+    }
+
+    class ViewSpec {
+        +ViewKind kind
+        +Option~i64~ owner_id
+        +SortKey sort
+        +bool desc
+        +Option~String~ filter
+    }
+
+    class Page~T~ {
+        +u64 total
+        +Option~Cursor~ next_cursor
+        +Vec~T~ rows
+    }
+
+    %% ============ 关系 ============
+    AppState *-- AppPaths
+    AppState *-- Db
+    AppState *-- PlaybackEngine
+    AppState *-- Scanner
+    AppState *-- Watcher
+    AppState *-- CoverStore
+    AppState *-- HotkeyManager
+    AppState *-- SettingsStore
+
+    Db *-- DbWriter
+    Db *-- ReadPool
+    DbWriter ..> WriteTx : creates
+    Db ..> TrackRepo : exposes
+    Db ..> ViewRepo : exposes
+    Db ..> SearchRepo : exposes
+    Db ..> PlaylistRepo : exposes
+    Db ..> HistoryRepo : exposes
+
+    Scanner --> Walker
+    Scanner --> Tagger
+    Scanner --> CoverStore
+    Scanner --> TrackRepo
+    Scanner ..> ScanProgress : emits
+    Walker ..> FileEntry : yields
+    Tagger --> TagNormalizer
+    Watcher --> Scanner : triggers
+    DedupeService --> TrackRepo
+    MissingService --> TrackRepo
+    LrcService --> TrackRepo
+
+    PlaybackEngine *-- EngineState
+    PlaybackEngine *-- Queue
+    PlaybackEngine *-- DspChain
+    PlaybackEngine *-- AudioBackend
+    PlaybackEngine *-- PositionEstimator
+    PlaybackEngine --> Decoder : builds
+    PlaybackEngine ..> PlaybackSnapshot : emits
+
+    Decoder <|.. SymphoniaDecoder
+    Decoder <|.. ApeDecoderAdapter
+    AudioBackend <|.. CpalBackend
+    AudioBackend <|.. WasapiBackend
+    AudioBackend ..> OutputStream : creates
+
+    DspChain *-- Equalizer
+    DspChain *-- Resampler
+    DspChain *-- TimeStretcher
+    DspChain *-- LoudnessGain
+    DspChain *-- Limiter
+    Equalizer *-- Biquad
+    TimeStretcher <|.. WsolaStretcher
+
+    TrayController --> PlaybackEngine
+    HotkeyManager --> PlaybackEngine
+    CoverProtocol --> CoverStore
+    CliArgs --> PlaybackEngine
+
+    TrackRepo ..> Track
+    ViewRepo ..> ViewSpec
+    ViewRepo ..> Page
+    PlaylistRepo ..> Playlist
+    PlaybackSnapshot --> PlayMode
+    Album --> Artist
+    Track --> Album
+    Track --> Artist

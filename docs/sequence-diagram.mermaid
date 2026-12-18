@@ -1,0 +1,194 @@
+%% =====================================================================
+%% local-music-player — 关键流程时序图（共 5 张）
+%% 说明：本文件按顺序包含 5 个独立 Mermaid sequenceDiagram。
+%%       在 Markdown 文档中引用时请按需复制单张；部分预览器只渲染第一张。
+%% =====================================================================
+
+%% ------------------------------ ① 首次扫描入库 ------------------------------
+sequenceDiagram
+    autonumber
+    participant UI as Vue 前端 (WebView2)
+    participant CMD as commands::library_cmds
+    participant SC as Scanner
+    participant WK as Walker (walkdir)
+    participant RG as rayon 线程池 (8 线程)
+    participant TG as Tagger (lofty)
+    participant CV as CoverStore
+    participant DB as Db / TrackRepo
+    participant EV as Tauri Event Bus
+
+    Note over UI,EV: ① 首次扫描入库（10 万首目标 < 3 分钟）
+
+    UI->>CMD: invoke("add_source_folders", {paths})
+    CMD->>DB: source_folder INSERT (事务)
+    DB-->>CMD: folder_ids
+    CMD->>SC: start_full(folders)
+    CMD-->>UI: Ok({scanId})
+    SC->>EV: emit "scan://started" {scanId, phase=walk}
+
+    SC->>WK: walk(root) 流式遍历
+    loop 每个音频文件
+        WK-->>SC: FileEntry{path,size,mtime}
+        SC->>SC: 扩展名过滤 + seen-set 去重
+    end
+    SC->>DB: SELECT path,size,mtime FROM track WHERE source_id IN (...)
+    DB-->>SC: 已有索引 Map&lt;path,(size,mtime)&gt;
+    SC->>SC: diff → added / changed / unchanged / removed
+    SC->>EV: emit "scan://progress" {phase=index, discovered=N}
+
+    SC->>RG: par_iter(added ∪ changed)，chunk=512
+    par 并行解析（8 线程）
+        RG->>TG: read(path, ParseOptions{read_cover_art:false})
+        TG-->>RG: RawTags + AudioProps
+        RG->>RG: TagNormalizer.fix_mojibake / sort_key / pinyin
+        RG-->>SC: TrackRow
+    end
+    SC->>EV: emit "scan://progress" {phase=parse, processed=k/N}
+
+    loop 每 500 行一批
+        SC->>DB: write_tx() → TrackRepo.upsert_batch(rows)
+        SC->>DB: artist/album upsert + 计数回填
+        SC->>DB: SearchRepo.upsert_fts(rows)
+        DB-->>SC: commit
+        SC->>EV: emit "scan://progress" {phase=write, added, updated}
+    end
+
+    SC->>DB: TrackRepo.delete_missing(removed_ids)
+    SC->>CV: extract_for_album(album_id)（后台低优先级线程）
+    CV-->>SC: cover_key
+    SC->>DB: album.cover_key UPDATE
+    SC->>DB: optimize()（PRAGMA optimize + FTS optimize）
+    SC->>EV: emit "scan://finished" {added,updated,removed,elapsedMs}
+    EV-->>UI: 刷新视图计数与列表
+
+%% ------------------------------ ② 双击播放一首歌 ------------------------------
+sequenceDiagram
+    autonumber
+    participant UI as Vue 前端
+    participant CMD as commands::playback_cmds
+    participant ENG as PlaybackEngine
+    participant Q as Queue
+    participant DEC as Decoder (symphonia)
+    participant DSP as DspChain
+    participant BE as AudioBackend (cpal/WASAPI)
+    participant TR as TrayController
+    participant EV as Event Bus
+
+    Note over UI,EV: ② 双击播放一首歌（播放启动延迟 < 300ms）
+
+    UI->>CMD: invoke("play_track", {trackId, queueIds, startIndex})
+    CMD->>ENG: play_track(trackId)
+    ENG->>Q: set_queue(ids, start)
+    ENG->>ENG: generation.fetch_add(1)（作废在途解码）
+    ENG->>DEC: Decoder::open(path)（独立解码线程，阻塞 IO）
+    DEC-->>ENG: AudioProps{sample_rate, channels, duration}
+    ENG->>BE: 若无活跃流则 open(OutputConfig{sr, ch}) 并预热
+    ENG->>DEC: 预读 4 个 packet → 填满 ring buffer
+    ENG->>DSP: reconfigure(DspConfig{resample_to=设备sr, eq, tempo=1.0, gain})
+    ENG->>BE: stream.play()（回调开始拉数据）
+    BE-->>DSP: 音频回调 pull(n frames)
+    DSP-->>BE: 处理后 PCM
+    ENG->>EV: emit "playback://state" {trackId, playing=true, durationMs}
+    ENG->>TR: update_title(snapshot)
+    EV-->>UI: 播放条切歌、封面、歌词加载
+    ENG->>ENG: PositionEstimator 启动（wall-clock 锚点 + 延迟补偿）
+    loop 每 250ms（仅播放中）
+        ENG->>EV: emit "playback://position" {positionMs}
+    end
+    ENG->>CMD: HistoryRepo.record(trackId) + play_count+1（异步写线程）
+
+%% ------------------------------ ③ 拖动进度条 ------------------------------
+sequenceDiagram
+    autonumber
+    participant UI as Vue 前端
+    participant CMD as commands::playback_cmds
+    participant ENG as PlaybackEngine
+    participant DEC as Decoder
+    participant DSP as DspChain
+    participant BE as AudioBackend
+    participant EV as Event Bus
+
+    Note over UI,EV: ③ 拖动进度条（200ms 内恢复出声）
+
+    UI->>UI: 用户按下进度条 → 进入 scrubbing 态（暂停位置事件消费）
+    UI->>CMD: invoke("playback_seek", {positionMs})（节流 60ms，仅松手时必发一次）
+    CMD->>ENG: seek(positionMs)
+    ENG->>ENG: generation.fetch_add(1)；置 seeking=true
+    ENG->>BE: 输出淡出 10ms（Limiter 增益 → 0），避免爆音
+    ENG->>DEC: seek(Duration, SeekMode::Accurate)
+    DEC-->>ENG: 实际落点 ts（关键帧对齐后返回）
+    ENG->>DEC: 预读 2~3 个 packet 填满 ring buffer
+    ENG->>DSP: 重置 biquad 状态 / resampler / stretcher 缓冲
+    ENG->>ENG: PositionEstimator.rebase(seek_ts)
+    ENG->>BE: 输出淡入 10ms（增益 → 1）
+    ENG->>EV: emit "playback://position" {positionMs=seek_ts}
+    EV-->>UI: 进度条归位，scrubbing 态结束
+    Note over ENG,BE: 关键：输出流全程不重建，仅替换数据源，避免设备启动延迟
+
+%% ------------------------------ ④ 搜索 ------------------------------
+sequenceDiagram
+    autonumber
+    participant UI as Vue 前端
+    participant ST as Pinia searchStore
+    participant CMD as commands::search_cmds
+    participant SR as SearchRepo (FTS5)
+    participant DB as SQLite (WAL)
+    participant EV as Event Bus
+
+    Note over UI,EV: ④ 搜索（10 万首库，300ms 内返回）
+
+    UI->>ST: 输入框 onInput("周杰")
+    ST->>ST: debounce(120ms) + 取消上一次 in-flight 请求（AbortController/seq）
+    ST->>CMD: invoke("search", {query:"周杰", limit:50, seq:7})
+    CMD->>SR: search(query, limit)
+    SR->>SR: 归一化：去 FTS5 控制字符；长度<3 走 LIKE 前缀回退
+    SR->>DB: SELECT ... FROM track_fts JOIN track ... WHERE track_fts MATCH ? ORDER BY rank LIMIT ?
+    DB-->>SR: 命中行（trigram 索引，10 万行 < 50ms）
+    SR->>DB: 补查 artist/album 名称与 cover_key（JOIN，非 N+1）
+    DB-->>SR: SearchResult{tracks, artists, albums, playlists}
+    SR-->>CMD: SearchResult
+    CMD-->>ST: Ok(result)
+    ST->>ST: seq 校验通过 → 写入结果，渲染分组
+    Note over ST,UI: 每组最多 5 条 + “查看全部”
+    UI->>CMD: invoke("play_track", {trackId})（结果内直接播放）
+    UI->>CMD: invoke("enqueue_next", {trackIds})（加入队列）
+
+%% ------------------------------ ⑤ 增量扫描 ------------------------------
+sequenceDiagram
+    autonumber
+    participant FS as Windows 文件系统
+    participant NT as notify (ReadDirectoryChangesW)
+    participant DB as notify-debouncer-full
+    participant W as Watcher
+    participant SC as Scanner
+    participant RG as rayon
+    participant TG as Tagger
+    participant DBX as Db / TrackRepo
+    participant EV as Event Bus
+
+    Note over FS,EV: ⑤ 增量扫描与文件监控（5 秒内生效，不全量重扫）
+
+    FS->>NT: 目录变更事件（新增/修改/删除/重命名）
+    NT-->>DB: Event{paths, kind}
+    DB->>DB: 按 path 聚合 + 500ms 去抖窗口
+    DB-->>W: Vec&lt;FsEvent&gt;（已去抖）
+    W->>W: 过滤：仅音频扩展名；忽略临时文件（*.tmp / ~$*）
+    W->>SC: start_paths(affected_paths)
+    SC->>DBX: SELECT path,size,mtime FROM track WHERE path IN (...)
+    DBX-->>SC: 现有行
+    SC->>SC: 分类：added / modified / deleted / moved
+    alt 新增或修改
+        SC->>RG: par_iter(affected) 解析标签
+        RG->>TG: read(path)
+        TG-->>RG: RawTags
+        RG-->>SC: TrackRow
+        SC->>DBX: upsert_batch(rows) + FTS 同步
+    else 删除
+        SC->>DBX: delete_missing(ids)
+    else 重命名/移动
+        SC->>DBX: UPDATE path / path_hash（保留 id 与收藏/歌单关系）
+    end
+    DBX-->>SC: commit
+    SC->>EV: emit "library://changed" {added,updated,removed}
+    EV-->>W: 前端按变更 id 局部刷新（不重拉整表）
+    Note over SC,EV: 若同一 path 在 5 秒内再次变更，debouncer 合并为一次
