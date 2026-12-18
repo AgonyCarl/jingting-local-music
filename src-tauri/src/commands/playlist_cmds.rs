@@ -6,8 +6,8 @@
 //! ## 红线
 //!
 //! 没有任何「取歌单全部曲目」的命令：详情页走 `open_view({kind:'playlistDetail'})`
-//! + `query_view` 分页（架构红线 1）。`export_playlist_m3u` 在 Rust 侧流式写文件，
-//! 不经过 IPC。
+//! 配合 `query_view` 分页（架构红线 1）；`export_playlist_m3u` 在 Rust 侧流式
+//! 写文件，不经过 IPC。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
