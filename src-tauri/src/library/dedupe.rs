@@ -142,7 +142,7 @@ mod tests {
         row.artist_name = artist.to_string();
         row.album_title = album.to_string();
         row.duration_ms = duration_ms;
-        db.write_tx(move |tx| track_repo::upsert_batch(&**tx, &[row], 1))
+        db.write_tx(move |tx| track_repo::upsert_batch(tx, &[row], 1))
             .unwrap()
             .added[0]
     }

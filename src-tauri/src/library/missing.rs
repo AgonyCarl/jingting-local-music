@@ -30,10 +30,10 @@ pub fn mark_missing(db: &Db) -> AppResult<u64> {
     let now = now_ms();
     let mut changed: u64 = 0;
     if !to_missing.is_empty() {
-        changed += db.write_tx(move |tx| track_repo::set_status(&**tx, &to_missing, 1, now))?;
+        changed += db.write_tx(move |tx| track_repo::set_status(tx, &to_missing, 1, now))?;
     }
     if !to_present.is_empty() {
-        changed += db.write_tx(move |tx| track_repo::set_status(&**tx, &to_present, 0, now))?;
+        changed += db.write_tx(move |tx| track_repo::set_status(tx, &to_present, 0, now))?;
     }
     Ok(changed)
 }
@@ -53,7 +53,7 @@ pub fn purge_missing(db: &Db) -> AppResult<u64> {
     if ids.is_empty() {
         return Ok(0);
     }
-    db.write_tx(move |tx| track_repo::delete_ids(&**tx, &ids))
+    db.write_tx(move |tx| track_repo::delete_ids(tx, &ids))
 }
 
 /// 当前被标记为缺失的曲目数。
@@ -83,7 +83,7 @@ mod tests {
     fn insert(db: &Db, path: &Path) -> i64 {
         let mut row = track_repo::blank_row(path);
         row.title = "t".to_string();
-        db.write_tx(move |tx| track_repo::upsert_batch(&**tx, &[row], 1))
+        db.write_tx(move |tx| track_repo::upsert_batch(tx, &[row], 1))
             .unwrap()
             .added[0]
     }

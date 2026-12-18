@@ -17,7 +17,7 @@ pub struct TagNormalizer;
 /// 需要尝试的候选编码，按优先级排列。
 ///
 /// GB18030 是 GBK 的超集，放在首位；Big5 用于繁体标签。
-const CANDIDATE_ENCODINGS: [&'static Encoding; 2] = [encoding_rs::GB18030, encoding_rs::BIG5];
+const CANDIDATE_ENCODINGS: [&Encoding; 2] = [encoding_rs::GB18030, encoding_rs::BIG5];
 
 impl TagNormalizer {
     /// 修复乱码。

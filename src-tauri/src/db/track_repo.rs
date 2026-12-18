@@ -471,7 +471,7 @@ pub fn apply_tag_patch(conn: &Connection, id: i64, patch: &TagPatch, now: i64) -
     let title_sort = patch
         .title
         .as_deref()
-        .map(|title| crate::db::sort_key(title));
+        .map(crate::db::sort_key);
 
     conn.execute(
         "UPDATE track SET

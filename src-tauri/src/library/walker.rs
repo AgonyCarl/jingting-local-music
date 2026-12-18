@@ -49,7 +49,7 @@ pub fn extension_of(path: &Path) -> Option<String> {
 /// 判断扩展名是否受支持。
 pub fn is_supported(path: &Path, extensions: &[String]) -> bool {
     match extension_of(path) {
-        Some(ext) => extensions.iter().any(|allowed| *allowed == ext),
+        Some(ext) => extensions.contains(&ext),
         None => false,
     }
 }

@@ -397,7 +397,7 @@ impl Scanner {
                     entry.ctime,
                 );
                 let done = processed_counter.fetch_add(1, Ordering::Relaxed) + 1;
-                if done % 64 == 0 {
+                if done.is_multiple_of(64) {
                     {
                         let mut guard = self.progress.lock();
                         guard.processed = done;
@@ -437,7 +437,7 @@ impl Scanner {
                 let rows = std::mem::take(&mut batch);
                 let outcome = self
                     .db
-                    .write_tx(move |tx| track_repo::upsert_batch(&**tx, &rows, now))?;
+                    .write_tx(move |tx| track_repo::upsert_batch(tx, &rows, now))?;
                 added_ids.extend(outcome.added);
                 updated_ids.extend(outcome.updated);
                 {
@@ -454,7 +454,7 @@ impl Scanner {
             let rows = std::mem::take(&mut batch);
             let outcome = self
                 .db
-                .write_tx(move |tx| track_repo::upsert_batch(&**tx, &rows, now))?;
+                .write_tx(move |tx| track_repo::upsert_batch(tx, &rows, now))?;
             added_ids.extend(outcome.added);
             updated_ids.extend(outcome.updated);
         }
@@ -475,7 +475,7 @@ impl Scanner {
             if !missing.is_empty() {
                 removed_ids = missing.clone();
                 self.db
-                    .write_tx(move |tx| track_repo::set_status(&**tx, &missing, 1, now))?;
+                    .write_tx(move |tx| track_repo::set_status(tx, &missing, 1, now))?;
             }
         }
 
@@ -500,7 +500,7 @@ impl Scanner {
             let ids: Vec<i64> = roots.iter().filter_map(|(id, _)| *id).collect();
             self.db.write_tx(move |tx| {
                 for id in &ids {
-                    source_repo::touch_scanned(&**tx, *id, now)?;
+                    source_repo::touch_scanned(tx, *id, now)?;
                 }
                 Ok(())
             })?;
@@ -762,7 +762,7 @@ mod tests {
             .to_string_lossy()
             .to_string();
         db.write_tx(move |tx| {
-            source_repo::add(&**tx, &missing_path, 1)?;
+            source_repo::add(tx, &missing_path, 1)?;
             Ok(())
         })
         .unwrap();
@@ -856,7 +856,7 @@ mod tests {
         let db = Arc::clone(&scanner.db);
         db.write_tx(|tx| {
             settings_repo::set(
-                &**tx,
+                tx,
                 "supportedExtensions",
                 &serde_json::json!(["MP3", ".Flac"]),
                 1,
@@ -878,8 +878,8 @@ mod tests {
         let outer_for_tx = outer.clone();
         let inner_for_tx = inner.clone();
         db.write_tx(move |tx| {
-            source_repo::add(&**tx, &outer_for_tx.to_string_lossy(), 1)?;
-            source_repo::add(&**tx, &inner_for_tx.to_string_lossy(), 1)?;
+            source_repo::add(tx, &outer_for_tx.to_string_lossy(), 1)?;
+            source_repo::add(tx, &inner_for_tx.to_string_lossy(), 1)?;
             Ok(())
         })
         .unwrap();

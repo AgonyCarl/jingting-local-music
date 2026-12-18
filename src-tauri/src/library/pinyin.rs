@@ -69,7 +69,7 @@ pub fn initial_of(ch: char) -> Option<char> {
     }
 
     let code = (u16::from(bytes[0]) << 8) | u16::from(bytes[1]);
-    if code < GB2312_FIRST || code > GB2312_LAST {
+    if !(GB2312_FIRST..=GB2312_LAST).contains(&code) {
         return None;
     }
 
