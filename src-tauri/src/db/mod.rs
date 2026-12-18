@@ -163,7 +163,10 @@ mod tests {
             "d:\\Music\\A.mp3"
         );
         // 无盘符路径原样返回（仅统一分隔符）。
-        assert_eq!(normalize_path(Path::new("relative/a.mp3")), "relative\\a.mp3");
+        assert_eq!(
+            normalize_path(Path::new("relative/a.mp3")),
+            "relative\\a.mp3"
+        );
     }
 
     #[test]

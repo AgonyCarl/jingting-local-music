@@ -85,7 +85,13 @@ pub fn create(conn: &Connection, name: &str, description: &str, now: i64) -> App
 }
 
 /// 改名 / 改描述。
-pub fn rename(conn: &Connection, id: i64, name: &str, description: &str, now: i64) -> AppResult<()> {
+pub fn rename(
+    conn: &Connection,
+    id: i64,
+    name: &str,
+    description: &str,
+    now: i64,
+) -> AppResult<()> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return Err(AppError::InvalidArgument("歌单名不能为空".to_string()));
@@ -147,9 +153,8 @@ pub fn add_tracks(
         |row| row.get(0),
     )?;
 
-    let mut exists_stmt = conn.prepare_cached(
-        "SELECT 1 FROM playlist_track WHERE playlist_id = ?1 AND track_id = ?2",
-    )?;
+    let mut exists_stmt = conn
+        .prepare_cached("SELECT 1 FROM playlist_track WHERE playlist_id = ?1 AND track_id = ?2")?;
     let mut insert_stmt = conn.prepare_cached(
         "INSERT INTO playlist_track (playlist_id, track_id, position, added_at)
          VALUES (?1, ?2, ?3, ?4)",
@@ -198,7 +203,9 @@ pub fn reorder(
         )));
     };
     let moved = ids.remove(from);
-    let target = usize::try_from(new_position.max(0)).unwrap_or(0).min(ids.len());
+    let target = usize::try_from(new_position.max(0))
+        .unwrap_or(0)
+        .min(ids.len());
     ids.insert(target, moved);
 
     let mut stmt = conn.prepare_cached(
@@ -285,7 +292,10 @@ mod tests {
         let id = create(&conn, "A", "", 1).unwrap();
         rename(&conn, id, "B", "d", 2).unwrap();
         assert_eq!(get(&conn, id).unwrap().unwrap().name, "B");
-        assert_eq!(rename(&conn, 999, "X", "", 0).unwrap_err().code(), "not_found");
+        assert_eq!(
+            rename(&conn, 999, "X", "", 0).unwrap_err().code(),
+            "not_found"
+        );
         assert_eq!(delete(&conn, 999).unwrap_err().code(), "not_found");
         delete(&conn, id).unwrap();
         assert!(get(&conn, id).unwrap().is_none());
@@ -319,11 +329,16 @@ mod tests {
         add_tracks(&conn, playlist, &ids, 2).unwrap();
 
         remove_track(&conn, playlist, ids[1]).unwrap();
-        assert_eq!(track_ids(&conn, playlist).unwrap(), vec![ids[0], ids[2], ids[3]]);
+        assert_eq!(
+            track_ids(&conn, playlist).unwrap(),
+            vec![ids[0], ids[2], ids[3]]
+        );
 
         let positions: Vec<i64> = {
             let mut stmt = conn
-                .prepare("SELECT position FROM playlist_track WHERE playlist_id = ?1 ORDER BY position")
+                .prepare(
+                    "SELECT position FROM playlist_track WHERE playlist_id = ?1 ORDER BY position",
+                )
                 .unwrap();
             let rows = stmt
                 .query_map(params![playlist], |row| row.get::<_, i64>(0))
@@ -389,7 +404,10 @@ mod tests {
         let conn = migrated();
         let id = create(&conn, "P", "", 1).unwrap();
         set_cover(&conn, id, Some("k")).unwrap();
-        assert_eq!(get(&conn, id).unwrap().unwrap().cover_key.as_deref(), Some("k"));
+        assert_eq!(
+            get(&conn, id).unwrap().unwrap().cover_key.as_deref(),
+            Some("k")
+        );
         assert_eq!(name_of(&conn, id).unwrap().as_deref(), Some("P"));
     }
 }

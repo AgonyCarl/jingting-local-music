@@ -104,9 +104,8 @@ mod tests {
         let statuses: Vec<(i64, i64)> = db
             .read(|conn| {
                 let mut stmt = conn.prepare("SELECT id, status FROM track ORDER BY id")?;
-                let rows = stmt.query_map([], |row| {
-                    Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
-                })?;
+                let rows =
+                    stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))?;
                 let mut acc = Vec::new();
                 for row in rows {
                     acc.push(row?);

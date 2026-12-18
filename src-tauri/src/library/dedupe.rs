@@ -174,7 +174,14 @@ mod tests {
     fn tag_signature_is_case_and_space_insensitive() {
         let (_dir, db) = temp_db();
         insert(&db, "d:\\a.mp3", "Yellow", "Coldplay", "Parachutes", 1_000);
-        insert(&db, "d:\\b.mp3", "  yellow  ", "COLDPLAY", "parachutes", 1_000);
+        insert(
+            &db,
+            "d:\\b.mp3",
+            "  yellow  ",
+            "COLDPLAY",
+            "parachutes",
+            1_000,
+        );
         let groups = find_duplicates(&db).unwrap();
         assert_eq!(groups.len(), 1);
     }

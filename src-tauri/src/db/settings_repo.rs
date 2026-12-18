@@ -84,8 +84,7 @@ pub fn get(conn: &Connection, key: &str) -> AppResult<Option<serde_json::Value>>
     let Some(raw) = get_raw(conn, key)? else {
         return Ok(None);
     };
-    let parsed = serde_json::from_str::<serde_json::Value>(&raw)
-        .unwrap_or(serde_json::Value::Null);
+    let parsed = serde_json::from_str::<serde_json::Value>(&raw).unwrap_or(serde_json::Value::Null);
     Ok(Some(parsed))
 }
 
@@ -136,8 +135,8 @@ pub fn merged(conn: &Connection) -> AppResult<serde_json::Map<String, serde_json
         if key.starts_with(SHORTCUT_KEY_PREFIX) {
             continue;
         }
-        let parsed = serde_json::from_str::<serde_json::Value>(&raw)
-            .unwrap_or(serde_json::Value::Null);
+        let parsed =
+            serde_json::from_str::<serde_json::Value>(&raw).unwrap_or(serde_json::Value::Null);
         out.insert(key, parsed);
     }
     Ok(out)
@@ -179,7 +178,9 @@ pub fn set_shortcut(
     now: i64,
 ) -> AppResult<()> {
     if !DEFAULT_SHORTCUTS.iter().any(|(name, _, _)| *name == action) {
-        return Err(AppError::InvalidArgument(format!("未知快捷键动作: {action}")));
+        return Err(AppError::InvalidArgument(format!(
+            "未知快捷键动作: {action}"
+        )));
     }
     let key = format!("{SHORTCUT_KEY_PREFIX}{action}");
     let value = match accelerator {
@@ -240,7 +241,10 @@ mod tests {
         let map = merged(&conn).unwrap();
         assert_eq!(map["theme"], serde_json::json!("light"));
         assert_eq!(map["fontSize"], serde_json::json!(16));
-        assert_eq!(get(&conn, "theme").unwrap(), Some(serde_json::json!("light")));
+        assert_eq!(
+            get(&conn, "theme").unwrap(),
+            Some(serde_json::json!("light"))
+        );
         assert!(get(&conn, "nope").unwrap().is_none());
     }
 

@@ -17,8 +17,7 @@ pub struct TagNormalizer;
 /// 需要尝试的候选编码，按优先级排列。
 ///
 /// GB18030 是 GBK 的超集，放在首位；Big5 用于繁体标签。
-const CANDIDATE_ENCODINGS: [&'static Encoding; 2] =
-    [encoding_rs::GB18030, encoding_rs::BIG5];
+const CANDIDATE_ENCODINGS: [&'static Encoding; 2] = [encoding_rs::GB18030, encoding_rs::BIG5];
 
 impl TagNormalizer {
     /// 修复乱码。
@@ -65,8 +64,7 @@ impl TagNormalizer {
         let trimmed = s.trim_start();
         let bytes = trimmed.as_bytes();
         for article in [b"the ".as_slice(), b"a ".as_slice(), b"an ".as_slice()] {
-            if bytes.len() > article.len() && bytes[..article.len()].eq_ignore_ascii_case(article)
-            {
+            if bytes.len() > article.len() && bytes[..article.len()].eq_ignore_ascii_case(article) {
                 // 冠词是纯 ASCII，匹配成功即保证 article.len() 落在字符边界上。
                 return trimmed[article.len()..].trim_start();
             }
@@ -262,7 +260,10 @@ mod tests {
     #[test]
     fn sort_key_strips_articles() {
         assert_eq!(TagNormalizer::sort_key("The Beatles"), "beatles");
-        assert_eq!(TagNormalizer::sort_key("A Perfect Circle"), "perfect circle");
+        assert_eq!(
+            TagNormalizer::sort_key("A Perfect Circle"),
+            "perfect circle"
+        );
         assert_eq!(TagNormalizer::sort_key("An Awesome Wave"), "awesome wave");
         assert_eq!(TagNormalizer::sort_key("Theatre"), "theatre");
     }

@@ -281,7 +281,10 @@ mod tests {
 
     #[test]
     fn walk_rejects_missing_root() {
-        let err = walk(Path::new("Z:\\definitely\\missing"), &extensions(), |_| true).unwrap_err();
+        let err = walk(Path::new("Z:\\definitely\\missing"), &extensions(), |_| {
+            true
+        })
+        .unwrap_err();
         assert_eq!(err.code(), "file_not_found");
     }
 

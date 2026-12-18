@@ -355,9 +355,9 @@ impl Scanner {
             }
             _ => {
                 let ids: Option<Vec<i64>> = match job {
-                    ScanJob::Full | ScanJob::Incremental => Some(
-                        roots.iter().filter_map(|(id, _)| *id).collect::<Vec<i64>>(),
-                    ),
+                    ScanJob::Full | ScanJob::Incremental => {
+                        Some(roots.iter().filter_map(|(id, _)| *id).collect::<Vec<i64>>())
+                    }
                     ScanJob::Paths(_) => None,
                 };
                 self.db
@@ -376,8 +376,7 @@ impl Scanner {
                     Some(known) => {
                         force_parse
                             || known.mtime != entry.mtime
-                            || known.file_size
-                                != i64::try_from(entry.file_size).unwrap_or(i64::MAX)
+                            || known.file_size != i64::try_from(entry.file_size).unwrap_or(i64::MAX)
                     }
                     None => true,
                 }
@@ -463,10 +462,7 @@ impl Scanner {
         // ---------- 5. REMOVED（只标记，不删除） ----------
         let cancelled = self.cancel.load(Ordering::Relaxed);
         let mut removed_ids: Vec<i64> = Vec::new();
-        if walk_failures == 0
-            && !cancelled
-            && matches!(job, ScanJob::Full | ScanJob::Incremental)
-        {
+        if walk_failures == 0 && !cancelled && matches!(job, ScanJob::Full | ScanJob::Incremental) {
             let walked: HashSet<String> = entries
                 .iter()
                 .map(|(_, entry)| normalize_path(&entry.path))
@@ -885,9 +881,7 @@ mod tests {
         })
         .unwrap();
 
-        let resolved = scanner
-            .resolve_sources(&[inner.join("a.mp3")])
-            .unwrap();
+        let resolved = scanner.resolve_sources(&[inner.join("a.mp3")]).unwrap();
         assert_eq!(resolved.len(), 1);
         assert!(resolved[0].0.is_some());
 

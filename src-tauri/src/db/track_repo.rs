@@ -153,8 +153,7 @@ pub fn existing_snapshot(
     let mut out = HashMap::new();
     match source_ids {
         None => {
-            let mut stmt =
-                conn.prepare("SELECT id, path, mtime, file_size FROM track")?;
+            let mut stmt = conn.prepare("SELECT id, path, mtime, file_size FROM track")?;
             let rows = stmt.query_map([], |row| {
                 Ok((
                     row.get::<_, String>(1)?,
@@ -585,8 +584,7 @@ pub fn all_id_paths(conn: &Connection) -> AppResult<Vec<(i64, String, i64)>> {
 
 /// 取某音乐源下全部曲目的 `(id, path)`。
 pub fn id_paths_by_source(conn: &Connection, source_id: i64) -> AppResult<Vec<(i64, String)>> {
-    let mut stmt =
-        conn.prepare("SELECT id, path FROM track WHERE source_id = ?1 ORDER BY id")?;
+    let mut stmt = conn.prepare("SELECT id, path FROM track WHERE source_id = ?1 ORDER BY id")?;
     let rows = stmt.query_map(params![source_id], |row| {
         Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
     })?;
@@ -768,13 +766,9 @@ mod tests {
     #[test]
     fn upsert_falls_back_to_sentinel_rows() {
         let conn = migrated();
-        let id = upsert_batch(
-            &conn,
-            &[sample_row("d:\\x.mp3", "", "", "")],
-            1,
-        )
-        .unwrap()
-        .added[0];
+        let id = upsert_batch(&conn, &[sample_row("d:\\x.mp3", "", "", "")], 1)
+            .unwrap()
+            .added[0];
         let track = get(&conn, id).unwrap().unwrap();
         assert_eq!(track.artist_id, artist_repo::UNKNOWN_ARTIST_ID);
         assert_eq!(track.album_id, album_repo::UNKNOWN_ALBUM_ID);
@@ -815,8 +809,8 @@ mod tests {
     fn existing_by_paths_returns_only_known_paths() {
         let conn = migrated();
         upsert_batch(&conn, &[sample_row("d:\\a.mp3", "A", "X", "Y")], 1).unwrap();
-        let map = existing_by_paths(&conn, &["d:\\a.mp3".to_string(), "d:\\zz.mp3".to_string()])
-            .unwrap();
+        let map =
+            existing_by_paths(&conn, &["d:\\a.mp3".to_string(), "d:\\zz.mp3".to_string()]).unwrap();
         assert_eq!(map.len(), 1);
         assert_eq!(map["d:\\a.mp3"].file_size, 1_024);
     }
@@ -843,7 +837,10 @@ mod tests {
             set_favorite(&conn, 999, true, 0).unwrap_err().code(),
             "not_found"
         );
-        assert_eq!(set_rating(&conn, 999, 3, 0).unwrap_err().code(), "not_found");
+        assert_eq!(
+            set_rating(&conn, 999, 3, 0).unwrap_err().code(),
+            "not_found"
+        );
     }
 
     #[test]
@@ -895,9 +892,11 @@ mod tests {
         apply_tag_patch(&conn, id, &patch, 2).unwrap();
 
         let comment: String = conn
-            .query_row("SELECT comment FROM track WHERE id = ?1", params![id], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT comment FROM track WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(comment, "备注");
     }
@@ -923,7 +922,9 @@ mod tests {
 
         assert_eq!(delete_ids(&conn, &[id]).unwrap(), 1);
         assert_eq!(count(&conn).unwrap(), 0);
-        assert!(search_repo::search_track_ids(&conn, "A", 10).unwrap().is_empty());
+        assert!(search_repo::search_track_ids(&conn, "A", 10)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

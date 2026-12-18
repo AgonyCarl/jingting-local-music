@@ -140,9 +140,8 @@ impl ViewRegistry {
 
 /// 详情类视图必须带 `owner_id`。
 fn require_owner(spec: &ViewSpec) -> AppResult<i64> {
-    spec.owner_id.ok_or_else(|| {
-        AppError::InvalidArgument(format!("{:?} 视图必须提供 ownerId", spec.kind))
-    })
+    spec.owner_id
+        .ok_or_else(|| AppError::InvalidArgument(format!("{:?} 视图必须提供 ownerId", spec.kind)))
 }
 
 /// 曲目视图的 FROM / 归属参数 / 归属 WHERE 条件。
@@ -256,10 +255,11 @@ fn push_cursor_args(args: &mut Vec<Value>, cursor: &Cursor, kind: ValueKind) -> 
 pub fn count(conn: &Connection, spec: &ViewSpec) -> AppResult<u64> {
     match spec.kind {
         ViewKind::Albums => {
-            let total: i64 =
-                conn.query_row("SELECT COUNT(*) FROM album WHERE track_count > 0", [], |row| {
-                    row.get(0)
-                })?;
+            let total: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM album WHERE track_count > 0",
+                [],
+                |row| row.get(0),
+            )?;
             Ok(total.max(0) as u64)
         }
         ViewKind::Artists => {
@@ -436,10 +436,7 @@ pub fn page_artists(
 }
 
 /// 多取一行判断是否还有下一页，并构造游标。
-fn finish_page<T>(
-    mut collected: Vec<(T, String)>,
-    page_size: u32,
-) -> (Vec<T>, Option<Cursor>)
+fn finish_page<T>(mut collected: Vec<(T, String)>, page_size: u32) -> (Vec<T>, Option<Cursor>)
 where
     T: HasId,
 {
@@ -448,12 +445,10 @@ where
         collected.truncate(page_size as usize);
     }
     let next = if has_more {
-        collected
-            .last()
-            .map(|(row, sort_value)| Cursor {
-                sort_key: sort_value.clone(),
-                id: row.row_id(),
-            })
+        collected.last().map(|(row, sort_value)| Cursor {
+            sort_key: sort_value.clone(),
+            id: row.row_id(),
+        })
     } else {
         None
     };
@@ -591,9 +586,7 @@ mod tests {
             let mut stmt = conn
                 .prepare("SELECT title FROM track ORDER BY title_sort, id")
                 .unwrap();
-            let rows = stmt
-                .query_map([], |row| row.get::<_, String>(0))
-                .unwrap();
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0)).unwrap();
             rows.map(|r| r.unwrap()).collect()
         };
         assert_eq!(titles.first().map(String::as_str), Some("t000"));
@@ -621,9 +614,7 @@ mod tests {
             let mut stmt = conn
                 .prepare("SELECT duration_ms FROM track ORDER BY duration_ms DESC, id DESC")
                 .unwrap();
-            let rows = stmt
-                .query_map([], |row| row.get::<_, i64>(0))
-                .unwrap();
+            let rows = stmt.query_map([], |row| row.get::<_, i64>(0)).unwrap();
             rows.map(|r| r.unwrap() as u64).collect()
         };
         let by_id: std::collections::HashMap<i64, u64> = {

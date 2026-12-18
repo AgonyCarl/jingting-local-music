@@ -18,20 +18,18 @@ use std::sync::Arc;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
-use crate::db::{
-    album_repo, artist_repo, search_repo, source_repo, track_repo, view_repo,
-};
+use crate::db::{album_repo, artist_repo, search_repo, source_repo, track_repo, view_repo};
 use crate::dto::{
-    AddFoldersResult, Album, AlbumDetail, AppInfo, Artist, ArtistDetail, Cursor,
-    DuplicateGroup, LyricsPayload, LyricsSource, Page, ScanProgress, SortKey, SourceFolder,
-    TagPatch, Track, ViewId, ViewKind, ViewSpec,
+    AddFoldersResult, Album, AlbumDetail, AppInfo, Artist, ArtistDetail, Cursor, DuplicateGroup,
+    LyricsPayload, LyricsSource, Page, ScanProgress, SortKey, SourceFolder, TagPatch, Track,
+    ViewId, ViewKind, ViewSpec,
 };
 use crate::error::{AppError, AppResult};
 use crate::library::lrc;
 use crate::library::missing;
 use crate::library::now_ms;
-use crate::library::{dedupe, tagger};
 use crate::library::scanner::ScanJob;
+use crate::library::{dedupe, tagger};
 use crate::state::AppState;
 
 /// 详情页首屏曲目条数（架构红线 1：其余走 `view_id` 分页）。
@@ -90,7 +88,9 @@ pub fn add_source_folders(
         }
         let canonical = std::fs::canonicalize(&path).unwrap_or(path);
         let text = canonical.to_string_lossy().to_string();
-        let inserted = state.db.write_tx(move |tx| source_repo::add(&**tx, &text, now))?;
+        let inserted = state
+            .db
+            .write_tx(move |tx| source_repo::add(&**tx, &text, now))?;
         match inserted {
             Some(id) => {
                 added_ids.push(id);
@@ -354,11 +354,7 @@ pub fn get_artist(state: State<'_, AppState>, id: i64) -> AppResult<ArtistDetail
 
 /// 设置收藏。
 #[tauri::command]
-pub fn set_favorite(
-    state: State<'_, AppState>,
-    track_id: i64,
-    favorite: bool,
-) -> AppResult<()> {
+pub fn set_favorite(state: State<'_, AppState>, track_id: i64, favorite: bool) -> AppResult<()> {
     let now = now_ms();
     state
         .db
@@ -417,7 +413,10 @@ pub async fn batch_update_tags(
     let mut updated: u32 = 0;
 
     for track_id in track_ids {
-        let source = match state.db.read(|conn| track_repo::source_info(conn, track_id)) {
+        let source = match state
+            .db
+            .read(|conn| track_repo::source_info(conn, track_id))
+        {
             Ok(Some(source)) => source,
             Ok(None) => continue,
             Err(err) => {
@@ -499,11 +498,11 @@ pub async fn purge_missing_files(state: State<'_, AppState>) -> AppResult<u64> {
 /// 优先级：外挂 `.lrc`（`source = lrc`，带 `[offset:]`）→ 内嵌歌词
 /// （`source = embedded`）→ 无歌词返回 `null`。
 #[tauri::command]
-pub fn get_lyrics(
-    state: State<'_, AppState>,
-    track_id: i64,
-) -> AppResult<Option<LyricsPayload>> {
-    let Some(source) = state.db.read(|conn| track_repo::source_info(conn, track_id))? else {
+pub fn get_lyrics(state: State<'_, AppState>, track_id: i64) -> AppResult<Option<LyricsPayload>> {
+    let Some(source) = state
+        .db
+        .read(|conn| track_repo::source_info(conn, track_id))?
+    else {
         return Ok(None);
     };
 

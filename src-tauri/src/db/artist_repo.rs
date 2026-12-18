@@ -19,7 +19,8 @@ pub const UNKNOWN_ARTIST_ID: i64 = 1;
 /// 「未知艺术家」显示名。
 pub const UNKNOWN_ARTIST_NAME: &str = "未知艺术家";
 
-const SELECT_COLUMNS: &str = "id, name, name_sort, name_pinyin, cover_key, track_count, album_count";
+const SELECT_COLUMNS: &str =
+    "id, name, name_sort, name_pinyin, cover_key, track_count, album_count";
 
 /// 把一行映射为 [`Artist`]。
 pub fn map_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Artist> {
@@ -68,9 +69,7 @@ pub fn ensure(conn: &Connection, name: &str) -> AppResult<i64> {
 /// 按 id 取艺术家。
 pub fn get(conn: &Connection, id: i64) -> AppResult<Option<Artist>> {
     let sql = format!("SELECT {SELECT_COLUMNS} FROM artist WHERE id = ?1");
-    let artist = conn
-        .query_row(&sql, params![id], map_row)
-        .optional()?;
+    let artist = conn.query_row(&sql, params![id], map_row).optional()?;
     Ok(artist)
 }
 

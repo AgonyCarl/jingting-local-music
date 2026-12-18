@@ -112,7 +112,11 @@ impl CoverStore {
     /// 为专辑提取封面：取专辑第一首曲目的封面。
     ///
     /// `db` 由调用方传入（封面库不持有数据库句柄）。
-    pub fn extract_for_album(&self, db: &Db, album_id: i64) -> AppResult<Option<(String, &'static str)>> {
+    pub fn extract_for_album(
+        &self,
+        db: &Db,
+        album_id: i64,
+    ) -> AppResult<Option<(String, &'static str)>> {
         let first_path = db.read(|conn| album_repo::first_track_path(conn, album_id))?;
         let Some(raw) = first_path else {
             return Ok(None);
@@ -165,9 +169,8 @@ impl CoverStore {
         }
 
         let path = self.file_path(key, size);
-        let bytes = std::fs::read(&path).map_err(|_| {
-            AppError::NotFound(format!("封面缓存不存在: {key}_{size}"))
-        })?;
+        let bytes = std::fs::read(&path)
+            .map_err(|_| AppError::NotFound(format!("封面缓存不存在: {key}_{size}")))?;
         self.cache.insert(cache_id, Arc::new(bytes.clone()));
         Ok(bytes)
     }
@@ -295,7 +298,14 @@ mod tests {
             path.file_name().unwrap().to_string_lossy(),
             "abcdef0123456789_320.jpg"
         );
-        assert_eq!(path.parent().unwrap().file_name().unwrap().to_string_lossy(), "ab");
+        assert_eq!(
+            path.parent()
+                .unwrap()
+                .file_name()
+                .unwrap()
+                .to_string_lossy(),
+            "ab"
+        );
     }
 
     #[test]
@@ -335,7 +345,9 @@ mod tests {
     fn thumb_reports_missing_cache() {
         let dir = tempfile::tempdir().unwrap();
         let store = CoverStore::new(dir.path().to_path_buf(), 1 << 20).unwrap();
-        let err = store.thumb("00000000000000000000000000000000", 180).unwrap_err();
+        let err = store
+            .thumb("00000000000000000000000000000000", 180)
+            .unwrap_err();
         assert_eq!(err.code(), "not_found");
     }
 

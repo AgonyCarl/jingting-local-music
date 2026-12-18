@@ -15,9 +15,7 @@ use std::time::Duration;
 
 use notify_debouncer_full::notify::event::{EventKind, ModifyKind, RenameMode};
 use notify_debouncer_full::notify::{Event, RecommendedWatcher, RecursiveMode};
-use notify_debouncer_full::{
-    new_debouncer, DebounceEventResult, Debouncer, RecommendedCache,
-};
+use notify_debouncer_full::{new_debouncer, DebounceEventResult, Debouncer, RecommendedCache};
 use parking_lot::Mutex;
 
 use crate::dto::{FsEvent, FsEventKind};
@@ -51,7 +49,10 @@ impl Watcher {
             None,
             move |result: DebounceEventResult| match result {
                 Ok(events) => {
-                    let raw: Vec<Event> = events.into_iter().map(|debounced| debounced.event).collect();
+                    let raw: Vec<Event> = events
+                        .into_iter()
+                        .map(|debounced| debounced.event)
+                        .collect();
                     let converted = convert(&raw);
                     if !converted.is_empty() {
                         let _ = tx.send(converted);
@@ -205,7 +206,10 @@ fn chunk_events(events: Vec<FsEvent>) -> Vec<Vec<FsEvent>> {
         }
     }
     deduped.reverse();
-    deduped.chunks(MAX_BATCH).map(|chunk| chunk.to_vec()).collect()
+    deduped
+        .chunks(MAX_BATCH)
+        .map(|chunk| chunk.to_vec())
+        .collect()
 }
 
 #[cfg(test)]
@@ -213,9 +217,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
-    use notify_debouncer_full::notify::event::{
-        AccessKind, CreateKind, DataChange, RemoveKind,
-    };
+    use notify_debouncer_full::notify::event::{AccessKind, CreateKind, DataChange, RemoveKind};
 
     /// 构造一个 notify 事件（`paths` 是公开字段，直接赋值）。
     fn event(kind: EventKind, paths: Vec<PathBuf>) -> Event {
@@ -278,16 +280,14 @@ mod tests {
 
     #[test]
     fn temp_files_are_dropped() {
-        let events = vec![
-            event(
-                EventKind::Create(CreateKind::File),
-                vec![
-                    PathBuf::from("d:\\~$a.mp3"),
-                    PathBuf::from("d:\\b.mp3.tmp"),
-                    PathBuf::from("d:\\ok.mp3"),
-                ],
-            ),
-        ];
+        let events = vec![event(
+            EventKind::Create(CreateKind::File),
+            vec![
+                PathBuf::from("d:\\~$a.mp3"),
+                PathBuf::from("d:\\b.mp3.tmp"),
+                PathBuf::from("d:\\ok.mp3"),
+            ],
+        )];
         let converted = convert(&events);
         assert_eq!(converted.len(), 1);
         assert_eq!(converted[0].path, "d:\\ok.mp3");
@@ -325,7 +325,11 @@ mod tests {
         assert_eq!(chunks.len(), 1);
         assert_eq!(chunks[0].len(), 2);
         assert_eq!(chunks[0][0].path, "a");
-        assert_eq!(chunks[0][0].kind, FsEventKind::Modified, "应保留最后一次事件");
+        assert_eq!(
+            chunks[0][0].kind,
+            FsEventKind::Modified,
+            "应保留最后一次事件"
+        );
         assert_eq!(chunks[0][1].path, "b");
     }
 

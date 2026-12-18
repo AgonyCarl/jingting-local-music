@@ -280,7 +280,9 @@ mod tests {
         assert_eq!(search_track_ids(&conn, "周杰伦", 10).unwrap().len(), 2);
         assert_eq!(search_track_ids(&conn, "叶惠美", 10).unwrap(), vec![1]);
         assert_eq!(search_track_ids(&conn, "Coldplay", 10).unwrap(), vec![3]);
-        assert!(search_track_ids(&conn, "不存在的东西", 10).unwrap().is_empty());
+        assert!(search_track_ids(&conn, "不存在的东西", 10)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
@@ -309,7 +311,10 @@ mod tests {
         for id in 1..=300 {
             upsert_row(&conn, id, "同名歌曲", "歌手", "专辑", "a.mp3").unwrap();
         }
-        assert_eq!(search_track_ids(&conn, "同名歌曲", 1_000).unwrap().len(), 200);
+        assert_eq!(
+            search_track_ids(&conn, "同名歌曲", 1_000).unwrap().len(),
+            200
+        );
         assert_eq!(search_track_ids(&conn, "同名歌曲", 5).unwrap().len(), 5);
     }
 

@@ -102,8 +102,11 @@ pub fn touch_scanned(conn: &Connection, id: i64, now: i64) -> AppResult<()> {
 
 /// 取全部启用的音乐源 `(id, path)`。
 pub fn enabled_ids_and_paths(conn: &Connection) -> AppResult<Vec<(i64, String)>> {
-    let mut stmt = conn.prepare("SELECT id, path FROM source_folder WHERE enabled = 1 ORDER BY id")?;
-    let rows = stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?;
+    let mut stmt =
+        conn.prepare("SELECT id, path FROM source_folder WHERE enabled = 1 ORDER BY id")?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+    })?;
     let mut out = Vec::new();
     for row in rows {
         out.push(row?);
@@ -114,7 +117,9 @@ pub fn enabled_ids_and_paths(conn: &Connection) -> AppResult<Vec<(i64, String)>>
 /// 取全部音乐源 `(id, path)`（含已禁用）。
 pub fn all_ids_and_paths(conn: &Connection) -> AppResult<Vec<(i64, String)>> {
     let mut stmt = conn.prepare("SELECT id, path FROM source_folder ORDER BY id")?;
-    let rows = stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+    })?;
     let mut out = Vec::new();
     for row in rows {
         out.push(row?);

@@ -131,7 +131,9 @@ pub fn read_metadata(
 
     let duration_ms = u64::try_from(properties.duration().as_millis()).unwrap_or(u64::MAX);
     // lofty 的 bitrate 单位是 kbps，架构 §11.4 要求入库为 bps。
-    let bitrate = properties.audio_bitrate().map(|kbps| kbps.saturating_mul(1000));
+    let bitrate = properties
+        .audio_bitrate()
+        .map(|kbps| kbps.saturating_mul(1000));
     let sample_rate = properties.sample_rate();
     let channels = properties.channels().map(u16::from);
     let bits_per_sample = properties.bit_depth().map(u16::from);
