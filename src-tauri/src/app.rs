@@ -19,6 +19,7 @@ use crate::state::AppState;
 ///
 /// 启动顺序（架构 §8「冷启动 < 2s」）：
 /// 1. 解析路径（便携模式检测）→ 2. 建目录 → 3. 初始化日志 → 4. 交给 Tauri 事件循环。
+///
 /// 数据库打开、扫描器、文件监控等重活由后续任务在首屏渲染后延迟启动。
 // `generate_context!` / `generate_handler!` 由外部 crate 的宏展开，其中可能包含
 // `unwrap()`（例如 tauri-codegen 生成的 `package_info.version.parse().unwrap()`）。
