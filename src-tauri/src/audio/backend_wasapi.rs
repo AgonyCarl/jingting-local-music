@@ -49,11 +49,7 @@ impl AudioBackend for WasapiBackend {
         Self::unsupported()
     }
 
-    fn open(
-        &self,
-        _cfg: OutputConfig,
-        _sink: AudioSink,
-    ) -> AppResult<Box<dyn OutputStream>> {
+    fn open(&self, _cfg: OutputConfig, _sink: AudioSink) -> AppResult<Box<dyn OutputStream>> {
         Self::unsupported()
     }
 
