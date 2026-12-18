@@ -4,6 +4,7 @@
 //! 数据库 / 扫描 / 音频引擎 / 桌面集成由 T02 ~ T05 追加。
 
 pub mod app;
+pub mod audio;
 pub mod commands;
 pub mod config;
 pub mod db;

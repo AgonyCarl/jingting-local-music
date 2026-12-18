@@ -10,6 +10,7 @@
 //! | [`AppState::views`] | 服务端视图句柄表（keyset 分页） |
 //! | [`AppState::watcher`] | 文件监控（**延后启动**） |
 //! | [`AppState::launch_files`] | 启动参数 / 文件关联传入的路径（`take_launch_files` 取走） |
+//! | [`AppState::engine`] | 播放引擎（T03；输出流全程常驻） |
 //!
 //! ## 冷启动顺序（架构 §8「冷启动 < 2s」）
 //!
@@ -17,7 +18,10 @@
 //! **文件监控在首屏之后 500ms 才真正 `watch` 目录**（见
 //! [`AppState::start_background_services`]），避免冷启动被 notify 拖慢。
 //!
-//! 播放引擎（T03）、设置 / 快捷键（T05）字段由后续任务追加。
+//! 播放引擎在 `AppState::new` 里同步构造（打开输出流 + 起两个后台线程）。
+//! 输出设备不可用时引擎降级为「无设备」模式，**不会阻止应用启动**。
+//!
+//! 设置 / 快捷键（T05）字段由后续任务追加。
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -25,6 +29,7 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 use tauri::{AppHandle, Emitter};
 
+use crate::audio::engine::{EngineCtx, PlaybackEngine};
 use crate::config::AppPaths;
 use crate::db::view_repo::ViewRegistry;
 use crate::db::{source_repo, Db};
@@ -78,6 +83,8 @@ pub struct AppState {
     pub launch_files: Mutex<Vec<String>>,
     /// 扫描进行中时积压的 watcher 路径，扫描结束后补一次 `Paths` 扫描。
     pub pending_watch: Arc<Mutex<Vec<PathBuf>>>,
+    /// 播放引擎（T03）。
+    pub engine: Arc<PlaybackEngine>,
 }
 
 impl AppState {
@@ -108,6 +115,9 @@ impl AppState {
             }
         };
 
+        // T03：播放引擎。输出设备不可用时降级为「无设备」模式，不阻止启动。
+        let engine = PlaybackEngine::new(EngineCtx::new(Arc::clone(&db), Some(handle.clone())))?;
+
         Ok(Self {
             paths,
             handle,
@@ -118,6 +128,7 @@ impl AppState {
             watcher,
             launch_files: Mutex::new(Vec::new()),
             pending_watch,
+            engine,
         })
     }
 
