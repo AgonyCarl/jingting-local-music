@@ -16,6 +16,7 @@ pub mod pool;
 pub mod schema;
 pub mod search_repo;
 pub mod settings_repo;
+pub mod source_repo;
 pub mod track_repo;
 pub mod view_repo;
 
