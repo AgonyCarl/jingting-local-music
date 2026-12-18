@@ -23,7 +23,7 @@ use crossbeam_channel::{bounded, Receiver};
 
 use crate::error::{AppError, AppResult};
 
-use super::backend::{AudioBackend, DeviceInfo, OutputConfig, OutputStream};
+use super::backend::{AudioBackend, AudioSink, DeviceInfo, OutputConfig, OutputStream};
 
 /// 建流超时（毫秒）。cpal 0.18 的 `build_output_stream` 需要显式传入。
 const BUILD_TIMEOUT_MS: u64 = 500;
@@ -164,11 +164,7 @@ impl AudioBackend for CpalBackend {
         })
     }
 
-    fn open(
-        &self,
-        cfg: OutputConfig,
-        sink: Box<dyn FnMut(&mut [f32]) + Send>,
-    ) -> AppResult<Box<dyn OutputStream>> {
+    fn open(&self, cfg: OutputConfig, sink: AudioSink) -> AppResult<Box<dyn OutputStream>> {
         let host = cpal::default_host();
         let device = resolve_device(&host, cfg.device_id.as_deref())?;
 

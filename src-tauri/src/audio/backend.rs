@@ -13,6 +13,13 @@ use crate::error::AppResult;
 /// 音频输出设备信息（复用跨边界 DTO，避免重复定义）。
 pub use crate::dto::playback::DeviceInfo;
 
+/// 音频回调类型：在音频线程上被调用，收到设备采样率 / 设备声道的交织 `f32` 缓冲
+/// （已预填静音），只写入它能填满的部分。
+///
+/// 单独抽出别名是为了满足 `clippy::type_complexity`；
+/// 语义上等价于 `Box<dyn FnMut(&mut [f32]) + Send>`。
+pub type AudioSink = Box<dyn FnMut(&mut [f32]) + Send>;
+
 /// 打开输出流所需的配置。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutputConfig {
@@ -72,11 +79,7 @@ pub trait AudioBackend: Send + Sync {
     ///
     /// `sink` 收到的是设备采样率 / 设备声道的交织 `f32` 缓冲，
     /// 且**已被预填静音**——sink 只写它能填满的部分。
-    fn open(
-        &self,
-        cfg: OutputConfig,
-        sink: Box<dyn FnMut(&mut [f32]) + Send>,
-    ) -> AppResult<Box<dyn OutputStream>>;
+    fn open(&self, cfg: OutputConfig, sink: AudioSink) -> AppResult<Box<dyn OutputStream>>;
 
     /// 探测设备实际能提供的采样率 / 声道数（不建立流）。
     ///

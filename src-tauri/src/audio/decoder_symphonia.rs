@@ -339,15 +339,10 @@ mod tests {
         assert_eq!(dec.props().codec, "pcm");
 
         let mut total_frames = 0usize;
-        loop {
-            match dec.next_buffer().unwrap() {
-                Some(buf) => {
-                    assert_eq!(buf.sample_rate, 44_100);
-                    assert_eq!(buf.channels, 1);
-                    total_frames += buf.frames();
-                }
-                None => break,
-            }
+        while let Some(buf) = dec.next_buffer().unwrap() {
+            assert_eq!(buf.sample_rate, 44_100);
+            assert_eq!(buf.channels, 1);
+            total_frames += buf.frames();
         }
         assert!(
             total_frames > 40_000,

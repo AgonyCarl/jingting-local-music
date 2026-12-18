@@ -49,7 +49,7 @@ use crate::db::{history_repo, track_repo, Db};
 use crate::dto::playback::{DeviceInfo, EqConfig, PlayMode, PlaybackSnapshot};
 use crate::error::{AppError, AppResult};
 
-use super::backend::{AudioBackend, OutputConfig, OutputStream};
+use super::backend::{AudioBackend, AudioSink, OutputConfig, OutputStream};
 use super::backend_cpal::CpalBackend;
 use super::decoder::{open_decoder, Decoder, SeekMode};
 use super::dsp::{DspChain, DspConfig, DEFAULT_TARGET_LUFS, MAX_CHANNELS, MAX_FRAMES_PER_CALL};
@@ -1207,7 +1207,7 @@ fn build_sink(
     shared: Arc<Shared>,
     device_rate: u32,
     device_channels: u16,
-) -> Box<dyn FnMut(&mut [f32]) + Send> {
+) -> AudioSink {
     let out_ch = usize::from(device_channels.max(1));
     let mut scratch: Vec<f32> = vec![0.0; MAX_FRAMES_PER_CALL * MAX_CHANNELS];
     let mut last_gen = shared.generation.load(Ordering::Acquire);
@@ -1413,9 +1413,7 @@ fn decode_one(
     shared: &Arc<Shared>,
     evt_tx: &Sender<WorkerEvent>,
 ) -> Option<(PathBuf, Box<dyn Decoder>)> {
-    let Some(producer) = producer.as_mut() else {
-        return None;
-    };
+    let producer = producer.as_mut()?;
 
     // 同路径复用解码器（seek 只做 seek，不重开文件）。
     let reused = matches!(&current, Some((p, _)) if p.as_path() == path);

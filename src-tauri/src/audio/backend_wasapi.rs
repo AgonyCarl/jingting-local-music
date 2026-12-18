@@ -17,7 +17,7 @@
 
 use crate::error::{AppError, AppResult};
 
-use super::backend::{AudioBackend, DeviceInfo, OutputConfig, OutputStream};
+use super::backend::{AudioBackend, AudioSink, DeviceInfo, OutputConfig, OutputStream};
 
 /// WASAPI 独占后端尚未实现时对外暴露的稳定错误文案。
 pub const WASAPI_UNSUPPORTED_MESSAGE: &str =
@@ -52,7 +52,7 @@ impl AudioBackend for WasapiBackend {
     fn open(
         &self,
         _cfg: OutputConfig,
-        _sink: Box<dyn FnMut(&mut [f32]) + Send>,
+        _sink: AudioSink,
     ) -> AppResult<Box<dyn OutputStream>> {
         Self::unsupported()
     }
@@ -83,7 +83,7 @@ mod tests {
     #[test]
     fn open_reports_unsupported() {
         let backend = WasapiBackend::new();
-        let sink: Box<dyn FnMut(&mut [f32]) + Send> = Box::new(|_buf: &mut [f32]| {});
+        let sink: AudioSink = Box::new(|_buf: &mut [f32]| {});
         let err = backend
             .open(OutputConfig::default(), sink)
             .err()

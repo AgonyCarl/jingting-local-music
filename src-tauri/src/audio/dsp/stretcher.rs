@@ -171,7 +171,7 @@ mod tests {
         // 故意给一个不是 unit 整数倍的长度
         let mut out = vec![0.0f32; s.unit() * 4 + 3];
         let n = s.pull(&mut out);
-        assert!(n % s.unit() == 0, "应只写入对齐部分，实际 {n}");
+        assert!(n.is_multiple_of(s.unit()), "应只写入对齐部分，实际 {n}");
     }
 
     #[test]
