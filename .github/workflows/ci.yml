@@ -133,13 +133,32 @@ jobs:
           # 因此统一由 bot 把格式化结果回写到触发分支。
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add src-tauri/src src-tauri/build.rs
-          git commit -m "style: cargo fmt 自动格式化 [skip ci]"
+
           if [ "${{ github.event_name }}" = "pull_request" ]; then
+            # PR 事件检出的是 refs/pull/N/merge（合并提交），不是 PR 分支本身。
+            # 直接 push HEAD 会被拒（非快进）。必须切到 PR 分支再应用格式化结果。
             TARGET="${{ github.head_ref }}"
+            # 先把格式化后的文件另存，再切分支
+            mkdir -p /tmp/fmt-backup
+            cp -r src-tauri/src /tmp/fmt-backup/src
+            [ -f src-tauri/build.rs ] && cp src-tauri/build.rs /tmp/fmt-backup/build.rs
+            git fetch origin "$TARGET"
+            git checkout -B "$TARGET" "origin/$TARGET"
+            # 用格式化后的版本覆盖。
+            # 注意：必须用 `src/.` 形式复制目录内容——写成 `cp -r .../src src-tauri/src`
+            # 在目标目录已存在时会把源目录整个放进去，生成 src-tauri/src/src/ 嵌套副本。
+            cp -r /tmp/fmt-backup/src/. src-tauri/src/
+            [ -f /tmp/fmt-backup/build.rs ] && cp /tmp/fmt-backup/build.rs src-tauri/build.rs
           else
             TARGET="$GITHUB_REF_NAME"
           fi
+
+          if git diff --quiet -- src-tauri/src src-tauri/build.rs; then
+            echo "无格式差异，跳过回写"
+            exit 0
+          fi
+          git add src-tauri/src src-tauri/build.rs
+          git commit -m "style: cargo fmt 自动格式化 [skip ci]"
           if git push origin "HEAD:${TARGET}"; then
             echo "已回写格式化结果到 ${TARGET}"
           else
