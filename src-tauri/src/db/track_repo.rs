@@ -649,7 +649,7 @@ pub fn blank_row(path: &Path) -> TrackRow {
     let normalized = crate::db::normalize_path(path);
     TrackRow {
         source_id: None,
-        path: Path::from(&normalized).to_path_buf(),
+        path: Path::new(&normalized).to_path_buf(),
         path_hash: crate::db::path_hash(&normalized),
         file_size: 0,
         mtime: 0,

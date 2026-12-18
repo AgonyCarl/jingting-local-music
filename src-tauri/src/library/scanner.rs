@@ -874,9 +874,12 @@ mod tests {
         let db = Arc::clone(&scanner.db);
         let outer = dir.path().join("Music");
         let inner = outer.join("Rock");
+        // 闭包是 `move` 的：先各克隆一份移进去，闭包外保留原值继续用。
+        let outer_for_tx = outer.clone();
+        let inner_for_tx = inner.clone();
         db.write_tx(move |tx| {
-            source_repo::add(&**tx, &outer.to_string_lossy(), 1)?;
-            source_repo::add(&**tx, &inner.to_string_lossy(), 1)?;
+            source_repo::add(&**tx, &outer_for_tx.to_string_lossy(), 1)?;
+            source_repo::add(&**tx, &inner_for_tx.to_string_lossy(), 1)?;
             Ok(())
         })
         .unwrap();

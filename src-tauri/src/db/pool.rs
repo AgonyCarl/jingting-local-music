@@ -192,7 +192,7 @@ mod tests {
             .unwrap();
         assert!(inserted > 0);
         let sum: i64 = writer
-            .exec(|conn| conn.query_row("SELECT SUM(v) FROM t", [], |r| r.get(0)))
+            .exec(|conn| Ok(conn.query_row("SELECT SUM(v) FROM t", [], |r| r.get(0))?))
             .unwrap();
         assert_eq!(sum, 7);
     }
