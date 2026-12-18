@@ -55,9 +55,10 @@ impl AppPaths {
     /// 按当前进程的可执行文件位置解析路径。
     pub fn resolve() -> AppResult<Self> {
         let exe = std::env::current_exe()?;
-        let exe_dir = exe.parent().map(Path::to_path_buf).ok_or_else(|| {
-            AppError::Internal("无法解析可执行文件所在目录".to_string())
-        })?;
+        let exe_dir = exe
+            .parent()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| AppError::Internal("无法解析可执行文件所在目录".to_string()))?;
         Self::resolve_for(&exe_dir)
     }
 
@@ -127,7 +128,10 @@ mod tests {
         assert_eq!(paths.db_file, paths.data_dir.join(DB_FILE_NAME));
         assert_eq!(paths.cover_dir, paths.data_dir.join(COVER_DIR_NAME));
         assert_eq!(paths.log_dir, paths.data_dir.join(LOG_DIR_NAME));
-        assert_eq!(paths.window_state_file(), paths.data_dir.join(WINDOW_STATE_FILE_NAME));
+        assert_eq!(
+            paths.window_state_file(),
+            paths.data_dir.join(WINDOW_STATE_FILE_NAME)
+        );
     }
 
     #[test]

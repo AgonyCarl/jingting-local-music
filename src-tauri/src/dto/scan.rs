@@ -112,6 +112,9 @@ mod tests {
 
     #[test]
     fn fs_event_kind_is_lowercase() {
-        assert_eq!(serde_json::to_value(FsEventKind::Renamed).unwrap(), "renamed");
+        assert_eq!(
+            serde_json::to_value(FsEventKind::Renamed).unwrap(),
+            "renamed"
+        );
     }
 }

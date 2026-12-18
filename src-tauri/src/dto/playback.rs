@@ -85,14 +85,8 @@ mod tests {
 
     #[test]
     fn play_mode_is_lowercase() {
-        assert_eq!(
-            serde_json::to_value(PlayMode::LoopAll).unwrap(),
-            "loopall"
-        );
-        assert_eq!(
-            serde_json::to_value(PlayMode::LoopOne).unwrap(),
-            "loopone"
-        );
+        assert_eq!(serde_json::to_value(PlayMode::LoopAll).unwrap(), "loopall");
+        assert_eq!(serde_json::to_value(PlayMode::LoopOne).unwrap(), "loopone");
         let parsed: PlayMode = serde_json::from_str("\"shuffle\"").unwrap();
         assert_eq!(parsed, PlayMode::Shuffle);
     }
@@ -125,9 +119,10 @@ mod tests {
 
     #[test]
     fn eq_config_accepts_ten_bands() {
-        let cfg: EqConfig =
-            serde_json::from_str(r#"{"enabled":true,"preset":"rock","bands":[0,1,2,3,4,5,6,7,8,9]}"#)
-                .unwrap();
+        let cfg: EqConfig = serde_json::from_str(
+            r#"{"enabled":true,"preset":"rock","bands":[0,1,2,3,4,5,6,7,8,9]}"#,
+        )
+        .unwrap();
         assert!(cfg.enabled);
         assert_eq!(cfg.bands.len(), 10);
         assert_eq!(cfg.bands[9], 9.0);

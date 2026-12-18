@@ -95,7 +95,10 @@ mod tests {
     fn sort_key_uses_camel_case() {
         assert_eq!(serde_json::to_value(SortKey::AddedAt).unwrap(), "addedAt");
         assert_eq!(serde_json::to_value(SortKey::TrackNo).unwrap(), "trackNo");
-        assert_eq!(serde_json::to_value(SortKey::PlayCount).unwrap(), "playCount");
+        assert_eq!(
+            serde_json::to_value(SortKey::PlayCount).unwrap(),
+            "playCount"
+        );
     }
 
     #[test]
