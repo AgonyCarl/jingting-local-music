@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "主窗口最小权限集。T01 阶段前端只调用应用自身命令（get_version），无需任何插件权限；插件权限在 T02/T05 实际使用时按需追加。",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

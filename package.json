@@ -1,0 +1,39 @@
+{
+  "name": "local-music-player",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "packageManager": "pnpm@8.15.5",
+  "description": "静听（LocalMusicPlayer）——纯本地、零联网的 Windows 桌面音乐播放器",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "vue-tsc --noEmit",
+    "typecheck:node": "tsc6 -p tsconfig.node.json --noEmit",
+    "tauri": "tauri",
+    "check:offline": "node scripts/check-offline.mjs",
+    "icons": "node scripts/gen-icons.mjs",
+    "build:portable": "node scripts/build-portable.mjs"
+  },
+  "dependencies": {
+    "vue": "^3.5.48",
+    "vue-router": "^5.7.5",
+    "pinia": "^4.1.1",
+    "@tanstack/vue-virtual": "^3.14.3",
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
+    "@tauri-apps/plugin-opener": "^2.7.3",
+    "@tauri-apps/plugin-global-shortcut": "^2.4.1",
+    "@tauri-apps/plugin-autostart": "^2.7.0",
+    "@tauri-apps/plugin-log": "^2.10.2"
+  },
+  "devDependencies": {
+    "vite": "^8.4.4",
+    "@vitejs/plugin-vue": "^6.1.2",
+    "vue-tsc": "^3.4.3",
+    "typescript": "npm:@typescript/typescript6@^6.0.2",
+    "@tauri-apps/cli": "^2.13.1",
+    "@types/node": "^22.12.0"
+  }
+}

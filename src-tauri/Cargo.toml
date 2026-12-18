@@ -1,0 +1,92 @@
+[package]
+name = "local-music-player"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.91"          # notify 9.0.0 的 MSRV
+description = "静听（LocalMusicPlayer）——纯本地、零联网的 Windows 桌面音乐播放器"
+publish = false
+default-run = "LocalMusicPlayer"
+
+[lib]
+name = "local_music_player_lib"
+path = "src/lib.rs"
+
+[[bin]]
+name = "LocalMusicPlayer"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "=2.8.1", features = [] }
+
+[dependencies]
+# ---- 桌面外壳 ----
+tauri = { version = "=2.13.1", features = ["tray-icon", "image-png"] }
+tauri-plugin-single-instance  = "=2.5.5"
+tauri-plugin-window-state     = "=2.5.1"
+tauri-plugin-dialog           = "=2.9.0"
+tauri-plugin-opener           = "=2.7.3"
+tauri-plugin-global-shortcut  = "=2.4.1"   # [P1]
+tauri-plugin-autostart        = "=2.7.0"   # [P1]
+tauri-plugin-log              = "=2.10.2"
+
+# ---- 音频 ----
+cpal       = "=0.18.2"                                   # 音频输出（默认后端）
+wasapi     = "=0.28.0"                                   # WASAPI 独占 [P2]
+symphonia  = { version = "=0.6.1", default-features = false, features = [
+    "mp3", "aac", "alac", "isomp4",      # M4A / MP3 / ALAC（默认不开启，必须显式）
+    "flac", "wav", "pcm", "ogg", "vorbis",
+    "aiff", "caf", "adpcm", "mp1", "mp2",
+    "all-meta", "opt-simd",
+] }
+ape-decoder = "=0.3.2"                                   # APE 解码 [P1]（待验证）
+rubato      = "=5.1.1"                                   # 重采样
+wsola       = "=0.3.0"                                   # 变速不变调
+ebur128     = "=0.1.11"                                  # 响度测量
+rtrb        = "0.3"                                      # 无锁 SPSC ring buffer
+
+# ---- 元数据 / 图像 ----
+lofty       = "=0.26.0"
+image       = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+encoding_rs = "=0.8.44"                                  # GBK/GB18030 解码
+
+# ---- 存储 ----
+rusqlite    = { version = "=0.44.0", features = ["bundled"] }   # bundled 自带 FTS5
+blake3      = "=1.8.9"                                   # 路径哈希 / 文件部分哈希
+
+# ---- 扫描 / 并发 ----
+walkdir     = "=3.1.1"
+rayon       = "=1.12.0"
+notify      = "=9.0.0"
+notify-debouncer-full = "=0.8.0"
+crossbeam-channel    = "=0.5.17"
+parking_lot = "=0.13.0"
+moka        = { version = "=0.12.16", features = ["sync"] }      # 封面 LRU
+
+# ---- 基础 ----
+serde       = { version = "=1.0.230", features = ["derive"] }
+serde_json  = { version = "1", features = ["raw_value"] }
+tokio       = { version = "=1.54.2", features = ["rt-multi-thread", "sync", "fs", "macros"] }
+thiserror   = "=2.0.21"
+anyhow      = "=1.0.105"
+tracing     = "=0.1.45"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-appender   = "0.2"
+dirs        = "=7.0.0"
+
+[dev-dependencies]
+tempfile    = "3"
+criterion   = "0.5"     # 性能基准测试
+
+[profile.release]
+opt-level     = 2       # 音频 DSP 热点需要优化，不能用 "z"
+lto           = "thin"
+codegen-units = 1
+panic         = "abort"
+strip         = "symbols"
+rpath         = false
+
+# 架构 §11.1：非测试代码禁止 unwrap / expect。
+# 测试模块内部用 `#![allow(clippy::unwrap_used, clippy::expect_used)]` 局部放行。
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"

@@ -1,0 +1,179 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+# 需要 contents: write 才能把 cargo fmt 的结果回写到 main 分支。
+permissions:
+  contents: write
+
+jobs:
+  frontend:
+    name: 前端检查（typecheck / build / 零联网）
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 类型检查（vue-tsc）
+        run: pnpm typecheck
+
+      - name: 类型检查（vite.config.ts）
+        run: pnpm typecheck:node
+
+      - name: 构建前端产物
+        run: pnpm build
+
+      - name: 零联网静态检查
+        run: node scripts/check-offline.mjs
+
+      - name: 图标完整性检查
+        run: node scripts/gen-icons.mjs --check
+
+      - name: 上传前端产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: dist
+          if-no-files-found: error
+          retention-days: 7
+
+  rust:
+    name: Rust 检查（fmt / clippy / test / 依赖树）
+    runs-on: windows-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 构建前端产物（tauri-build 需要 dist/）
+        run: pnpm build
+
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: 缓存 Cargo 产物
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: 校验三处版本号一致
+        shell: bash
+        run: |
+          node -e '
+          const fs = require("fs");
+          const pkg = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
+          const cargo = fs.readFileSync("src-tauri/Cargo.toml", "utf8").match(/^version\s*=\s*"([^"]+)"/m)[1];
+          const conf = JSON.parse(fs.readFileSync("src-tauri/tauri.conf.json", "utf8")).version;
+          if (pkg !== cargo || pkg !== conf) {
+            console.error("版本号不一致: package.json=" + pkg + " Cargo.toml=" + cargo + " tauri.conf.json=" + conf);
+            process.exit(1);
+          }
+          console.log("版本号一致: " + pkg);
+          '
+
+      - name: 代码格式化（cargo fmt）
+        id: fmt
+        shell: bash
+        run: |
+          # 本仓库按决策 D-02「云端编译」运作，团队成员本机不装 Rust 工具链，
+          # 因此 rustfmt 只能在云端执行：这里先自动格式化，再决定是否回写。
+          cargo fmt --manifest-path src-tauri/Cargo.toml --all
+          if git diff --quiet -- src-tauri/src src-tauri/build.rs; then
+            echo "代码已符合 rustfmt 规范"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::检测到未格式化的代码，rustfmt 差异如下："
+            git --no-pager diff -- src-tauri/src src-tauri/build.rs
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 回写格式化结果（仅 main 分支 push）
+        if: steps.fmt.outputs.changed == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add src-tauri/src src-tauri/build.rs
+          git commit -m "style: cargo fmt 自动格式化 [skip ci]"
+          if git push origin "HEAD:${GITHUB_REF_NAME}"; then
+            echo "已回写格式化结果"
+          else
+            echo "::warning::回写失败（可能受分支保护限制），请由有 Rust 工具链的成员执行 cargo fmt --all"
+          fi
+
+      - name: PR 上强制格式检查
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          if ! git diff --quiet -- src-tauri/src src-tauri/build.rs; then
+            echo "::error::代码未按 rustfmt 格式化，请执行 cargo fmt --all"
+            exit 1
+          fi
+
+      - name: 静态检查（cargo check）
+        run: cargo check --manifest-path src-tauri/Cargo.toml --all-targets
+
+      - name: Lint（clippy，warnings 视为错误）
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: 单元测试
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: 依赖树零联网检查（Windows 目标）
+        shell: bash
+        run: |
+          tree="$(cargo tree --manifest-path src-tauri/Cargo.toml -e normal --target x86_64-pc-windows-msvc)"
+          echo "$tree"
+          if echo "$tree" | grep -Eiq '(^|[^A-Za-z0-9_-])(reqwest|hyper|ureq|curl|tungstenite|awc|surf)([^A-Za-z0-9_-]|$)'; then
+            echo "::error::依赖树中出现网络客户端 crate，违反架构红线 5（零联网）"
+            exit 1
+          fi
+          echo "依赖树零联网检查通过"
+
+      - name: 零联网静态检查
+        run: node scripts/check-offline.mjs
+
+      - name: 上传 Cargo.lock（供后续提交入库）
+        uses: actions/upload-artifact@v4
+        with:
+          name: cargo-lock
+          path: src-tauri/Cargo.lock
+          if-no-files-found: error
+          retention-days: 30

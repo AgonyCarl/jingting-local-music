@@ -1,0 +1,68 @@
+/**
+ * 设计 token：与主题无关的尺寸/字号/圆角/动效变量。
+ * 颜色语义变量定义在 themes.css，由 [data-theme] 覆盖。
+ */
+
+:root {
+  /* ---- 间距（4px 基准） ---- */
+  --space-0: 0px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+
+  /* ---- 圆角 ---- */
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-full: 9999px;
+
+  /* ---- 字号 ---- */
+  --font-size-xs: 11px;
+  --font-size-sm: 12px;
+  --font-size-base: 13px;
+  --font-size-md: 14px;
+  --font-size-lg: 16px;
+  --font-size-xl: 20px;
+  --font-size-2xl: 28px;
+
+  /* ---- 行高 ---- */
+  --line-height-tight: 1.2;
+  --line-height-base: 1.5;
+  --line-height-loose: 1.8;
+
+  /* ---- 布局固定尺寸（与架构 §8 性能基线一致） ---- */
+  --topbar-height: 48px;
+  --sidenav-width: 200px;
+  --sidenav-width-collapsed: 64px;
+  --playerbar-height: 72px;
+  --drawer-width: 320px;
+  --track-row-height: 44px;
+  --album-card-size: 180px;
+  --album-grid-gap: 24px;
+
+  /* ---- 层级 ---- */
+  --z-base: 0;
+  --z-sticky: 10;
+  --z-drawer: 20;
+  --z-modal: 30;
+  --z-toast: 40;
+  --z-tooltip: 50;
+
+  /* ---- 动效（列表行禁用过渡，见 §8） ---- */
+  --duration-fast: 120ms;
+  --duration-base: 200ms;
+  --easing-standard: cubic-bezier(0.2, 0, 0, 1);
+
+  /* ---- 字体栈：仅系统字体，禁止任何 CDN 字体（§11.7） ---- */
+  --font-family-base:
+    'Microsoft YaHei', 'Source Han Sans SC', 'Inter', system-ui, sans-serif;
+  --font-family-mono:
+    'Cascadia Mono', 'Consolas', 'Sarasa Mono SC', ui-monospace, monospace;
+}

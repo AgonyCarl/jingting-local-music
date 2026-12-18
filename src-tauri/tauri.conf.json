@@ -1,0 +1,88 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "LocalMusicPlayer",
+  "version": "0.1.0",
+  "identifier": "LocalMusicPlayer",
+  "build": {
+    "frontendDist": "../dist",
+    "devUrl": "http://localhost:1420",
+    "beforeDevCommand": "pnpm dev",
+    "beforeBuildCommand": "pnpm build"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "label": "main",
+        "title": "静听",
+        "width": 1200,
+        "height": 800,
+        "minWidth": 960,
+        "minHeight": 600,
+        "resizable": true,
+        "center": true,
+        "focus": true,
+        "dragDropEnabled": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' cover: http://cover.localhost data: blob:; connect-src ipc: http://ipc.localhost; media-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+      "devCsp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' cover: http://cover.localhost data: blob:; connect-src ipc: http://ipc.localhost ws://localhost:1420; media-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+      "capabilities": ["default"]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "createUpdaterArtifacts": false,
+    "publisher": "LocalMusicPlayer",
+    "category": "Music",
+    "copyright": "Copyright © 2026 LocalMusicPlayer",
+    "shortDescription": "纯本地、零联网的 Windows 桌面音乐播放器",
+    "longDescription": "静听（LocalMusicPlayer）是一款纯本地、零联网的 Windows 桌面音乐播放器。所有数据保存在本机，运行期间不发起任何网络请求。",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.png",
+      "icons/icon.ico"
+    ],
+    "fileAssociations": [
+      {
+        "ext": ["mp3"],
+        "name": "MP3 音频",
+        "description": "MP3 音频文件",
+        "role": "Viewer",
+        "mimeType": "audio/mpeg"
+      },
+      {
+        "ext": ["flac"],
+        "name": "FLAC 音频",
+        "description": "FLAC 无损音频文件",
+        "role": "Viewer",
+        "mimeType": "audio/flac"
+      },
+      {
+        "ext": ["wav"],
+        "name": "WAV 音频",
+        "description": "WAV 音频文件",
+        "role": "Viewer",
+        "mimeType": "audio/wav"
+      },
+      {
+        "ext": ["ogg"],
+        "name": "OGG 音频",
+        "description": "OGG Vorbis 音频文件",
+        "role": "Viewer",
+        "mimeType": "audio/ogg"
+      },
+      {
+        "ext": ["m4a"],
+        "name": "M4A 音频",
+        "description": "MPEG-4 音频文件",
+        "role": "Viewer",
+        "mimeType": "audio/mp4"
+      }
+    ]
+  }
+}

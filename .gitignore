@@ -1,0 +1,28 @@
+# ---- 前端 ----
+node_modules/
+dist/
+dist-release/
+.vite/
+*.tsbuildinfo
+
+# ---- Rust / Tauri ----
+src-tauri/target/
+src-tauri/gen/
+
+# ---- 日志与临时文件 ----
+*.log
+npm-debug.log*
+pnpm-debug.log*
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---- 本地环境 ----
+.env
+.env.*
+!.env.example
+
+# ---- 编辑器 ----
+.idea/
+.vscode/*
+!.vscode/extensions.json
