@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "主窗口最小权限集。T01 阶段前端只调用应用自身命令（get_version），无需任何插件权限；插件权限在 T02/T05 实际使用时按需追加。",
+  "description": "主窗口最小权限集。应用自身命令（T01~T05 全部 78 个 `#[tauri::command]`）不需要任何权限；这里只按实际使用追加插件权限：T04 的 ImportMusicModal 用 `@tauri-apps/plugin-dialog` 的 `open()` 选择音乐文件夹，故追加 `dialog:allow-open`（其余 dialog 能力不开放）。事件监听与 webview 句柄由 `core:default` 覆盖。",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "dialog:allow-open"]
 }
