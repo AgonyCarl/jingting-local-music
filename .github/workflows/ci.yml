@@ -144,8 +144,10 @@ jobs:
             [ -f src-tauri/build.rs ] && cp src-tauri/build.rs /tmp/fmt-backup/build.rs
             git fetch origin "$TARGET"
             git checkout -B "$TARGET" "origin/$TARGET"
-            # 用格式化后的版本覆盖
-            cp -r /tmp/fmt-backup/src src-tauri/src
+            # 用格式化后的版本覆盖。
+            # 注意：必须用 `src/.` 形式复制目录内容——写成 `cp -r .../src src-tauri/src`
+            # 在目标目录已存在时会把源目录整个放进去，生成 src-tauri/src/src/ 嵌套副本。
+            cp -r /tmp/fmt-backup/src/. src-tauri/src/
             [ -f /tmp/fmt-backup/build.rs ] && cp /tmp/fmt-backup/build.rs src-tauri/build.rs
           else
             TARGET="$GITHUB_REF_NAME"
