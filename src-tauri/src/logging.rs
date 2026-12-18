@@ -22,7 +22,7 @@ pub fn init(log_dir: &Path) {
     }
 }
 
-fn try_init(log_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+fn try_init(log_dir: &Path) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     std::fs::create_dir_all(log_dir)?;
 
     let appender = RollingFileAppender::new(Rotation::DAILY, log_dir, LOG_FILE_NAME);

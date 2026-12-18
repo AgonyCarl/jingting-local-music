@@ -7,7 +7,7 @@
 //!
 //! ⚠️ 新增命令必须同时更新 `src/types/ipc.ts` 的 `CommandArgsMap` / `CommandResultMap`。
 
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 /// 返回应用版本号。
 ///
