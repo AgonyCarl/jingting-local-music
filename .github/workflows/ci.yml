@@ -124,26 +124,35 @@ jobs:
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: 回写格式化结果（仅 main 分支 push）
-        if: steps.fmt.outputs.changed == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: 回写格式化结果到当前分支（main push 与 PR 均生效）
+        if: steps.fmt.outputs.changed == 'true' && (github.event_name == 'push' || github.event_name == 'pull_request')
         shell: bash
         run: |
+          # 本仓库按决策 D-02「云端编译」运作，成员本机无 Rust 工具链，
+          # 无人能在本地预跑 rustfmt。若 PR 上只做拦截而不回写，PR 会永久红。
+          # 因此统一由 bot 把格式化结果回写到触发分支。
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add src-tauri/src src-tauri/build.rs
           git commit -m "style: cargo fmt 自动格式化 [skip ci]"
-          if git push origin "HEAD:${GITHUB_REF_NAME}"; then
-            echo "已回写格式化结果"
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            TARGET="${{ github.head_ref }}"
           else
-            echo "::warning::回写失败（可能受分支保护限制），请由有 Rust 工具链的成员执行 cargo fmt --all"
+            TARGET="$GITHUB_REF_NAME"
+          fi
+          if git push origin "HEAD:${TARGET}"; then
+            echo "已回写格式化结果到 ${TARGET}"
+          else
+            echo "::warning::回写失败（可能受分支保护或 fork 权限限制），请由有 Rust 工具链的成员执行 cargo fmt --all"
+            exit 1
           fi
 
-      - name: PR 上强制格式检查
+      - name: PR 上格式检查（回写失败时的兜底拦截）
         if: github.event_name == 'pull_request'
         shell: bash
         run: |
           if ! git diff --quiet -- src-tauri/src src-tauri/build.rs; then
-            echo "::error::代码未按 rustfmt 格式化，请执行 cargo fmt --all"
+            echo "::error::代码未按 rustfmt 格式化，且自动回写失败，请执行 cargo fmt --all"
             exit 1
           fi
 
