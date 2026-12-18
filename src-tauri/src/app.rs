@@ -101,6 +101,33 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             crate::commands::library_cmds::reveal_in_explorer,
             // ---- 搜索（T02，1 个）----
             crate::commands::search_cmds::search,
+            // ---- 播放（T03，26 个）----
+            crate::commands::playback_cmds::play_track,
+            crate::commands::playback_cmds::play_pause,
+            crate::commands::playback_cmds::pause,
+            crate::commands::playback_cmds::resume,
+            crate::commands::playback_cmds::stop,
+            crate::commands::playback_cmds::playback_seek,
+            crate::commands::playback_cmds::playback_next,
+            crate::commands::playback_cmds::playback_prev,
+            crate::commands::playback_cmds::set_volume,
+            crate::commands::playback_cmds::set_muted,
+            crate::commands::playback_cmds::set_play_mode,
+            crate::commands::playback_cmds::get_playback_snapshot,
+            crate::commands::playback_cmds::set_queue,
+            crate::commands::playback_cmds::enqueue_next,
+            crate::commands::playback_cmds::append_queue,
+            crate::commands::playback_cmds::remove_from_queue,
+            crate::commands::playback_cmds::move_queue_item,
+            crate::commands::playback_cmds::clear_queue,
+            crate::commands::playback_cmds::get_queue,
+            crate::commands::playback_cmds::set_equalizer,
+            crate::commands::playback_cmds::set_tempo,
+            crate::commands::playback_cmds::set_normalize,
+            crate::commands::playback_cmds::list_audio_devices,
+            crate::commands::playback_cmds::set_audio_device,
+            crate::commands::playback_cmds::get_play_history,
+            crate::commands::playback_cmds::clear_play_history,
         ])
         .run(tauri::generate_context!())?;
 
