@@ -84,7 +84,10 @@ mod tests {
     fn open_reports_unsupported() {
         let backend = WasapiBackend::new();
         let sink: Box<dyn FnMut(&mut [f32]) + Send> = Box::new(|_buf: &mut [f32]| {});
-        let err = backend.open(OutputConfig::default(), sink).unwrap_err();
+        let err = backend
+            .open(OutputConfig::default(), sink)
+            .err()
+            .expect("WASAPI 后端应返回错误");
         assert_eq!(err.code(), "audio_device");
     }
 

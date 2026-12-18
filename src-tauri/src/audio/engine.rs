@@ -487,15 +487,25 @@ impl PlaybackEngine {
         };
         let result = match &event {
             PlaybackEvent::State(snapshot) => handle.emit(EVT_PLAYBACK_STATE, snapshot),
-            PlaybackEvent::Position { position_ms } => {
-                handle.emit(EVT_PLAYBACK_POSITION, PositionPayload { position_ms })
-            }
-            PlaybackEvent::TrackEnded { track_id } => {
-                handle.emit(EVT_PLAYBACK_ENDED, EndedPayload { track_id })
-            }
-            PlaybackEvent::Error { code, message } => {
-                handle.emit(EVT_PLAYBACK_ERROR, ErrorPayload { code, message })
-            }
+            PlaybackEvent::Position { position_ms } => handle.emit(
+                EVT_PLAYBACK_POSITION,
+                PositionPayload {
+                    position_ms: *position_ms,
+                },
+            ),
+            PlaybackEvent::TrackEnded { track_id } => handle.emit(
+                EVT_PLAYBACK_ENDED,
+                EndedPayload {
+                    track_id: *track_id,
+                },
+            ),
+            PlaybackEvent::Error { code, message } => handle.emit(
+                EVT_PLAYBACK_ERROR,
+                ErrorPayload {
+                    code: code.clone(),
+                    message: message.clone(),
+                },
+            ),
             PlaybackEvent::DeviceChanged { .. } => Ok(()),
         };
         if let Err(err) = result {
@@ -1460,7 +1470,8 @@ fn decode_one(
     }
 
     // 预读：填到阈值或 EOF 才放行（架构 §6.2）。
-    let prebuffer = (producer.capacity() / (RING_SECONDS / PREBUFFER_SECONDS.max(1))).max(1);
+    let divisor = (RING_SECONDS / PREBUFFER_SECONDS.max(1)).max(1) as usize;
+    let prebuffer = (producer.capacity() / divisor).max(1);
     let mut pushed = 0usize;
     let mut reached_eof = false;
     while pushed < prebuffer {

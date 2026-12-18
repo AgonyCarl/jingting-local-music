@@ -62,7 +62,7 @@ pub fn open(path: &Path) -> AppResult<Box<dyn Decoder>> {
         hint.with_extension(&ext);
     }
 
-    let mut format = get_probe()
+    let format = get_probe()
         .probe(
             &hint,
             mss,
@@ -393,7 +393,9 @@ mod tests {
 
     #[test]
     fn missing_file_is_file_not_found() {
-        let err = open(Path::new("Z:/nope/x.flac")).unwrap_err();
+        let err = open(Path::new("Z:/nope/x.flac"))
+            .err()
+            .expect("缺失文件应返回错误");
         assert_eq!(err.code(), "file_not_found");
     }
 
@@ -402,7 +404,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("x.flac");
         std::fs::write(&path, vec![0xABu8; 8192]).unwrap();
-        let err = open(&path).unwrap_err();
+        let err = open(&path).err().expect("垃圾文件应返回错误");
         assert_eq!(err.code(), "decode");
     }
 

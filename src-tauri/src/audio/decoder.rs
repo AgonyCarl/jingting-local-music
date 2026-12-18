@@ -143,7 +143,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("fake.ape");
         std::fs::write(&path, b"MAC ").unwrap();
-        let err = open_decoder(&path).unwrap_err();
+        let err = open_decoder(&path).err().expect("APE 应返回错误");
         assert_eq!(err.code(), "decode");
         let msg = err.to_string();
         assert!(msg.contains("APE"), "错误信息应明确指出 APE：{msg}");
@@ -151,7 +151,9 @@ mod tests {
 
     #[test]
     fn missing_file_returns_file_not_found() {
-        let err = open_decoder(Path::new("Z:/nope/nope.mp3")).unwrap_err();
+        let err = open_decoder(Path::new("Z:/nope/nope.mp3"))
+            .err()
+            .expect("缺失文件应返回错误");
         assert_eq!(err.code(), "file_not_found");
     }
 
@@ -160,7 +162,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("garbage.mp3");
         std::fs::write(&path, vec![0u8; 4096]).unwrap();
-        let err = open_decoder(&path).unwrap_err();
+        let err = open_decoder(&path).err().expect("垃圾文件应返回错误");
         assert_eq!(err.code(), "decode");
     }
 

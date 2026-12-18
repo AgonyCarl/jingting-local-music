@@ -327,11 +327,16 @@ impl DspChain {
         let gain = self.gain.linear_gain();
         let room = self.outbox.capacity().saturating_sub(self.outbox.len());
         let take = self.stretched.len().min(room);
-        for sample in self.stretched.iter().take(take) {
+        // 先把 `stretched` 整块移出（`mem::take` 不分配），这样循环体里
+        // `advance_fade` / `limiter.tick` 可以安全地独占 `&mut self`（E0502）。
+        // 循环结束后把原 `Vec` 放回去，容量保持不变（零分配）。
+        let stretched = std::mem::take(&mut self.stretched);
+        for sample in stretched.iter().take(take) {
             let v = self.limiter.tick(*sample * gain);
             let f = self.advance_fade();
             self.outbox.push(v * f);
         }
+        self.stretched = stretched;
 
         // 6) 排空积压缓冲到输出
         let available = self.outbox.len() - self.outbox_pos;

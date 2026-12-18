@@ -49,13 +49,17 @@ mod tests {
 
     #[test]
     fn open_always_fails_with_decode_error() {
-        let err = open(Path::new("C:/music/track.ape")).unwrap_err();
+        let err = open(Path::new("C:/music/track.ape"))
+            .err()
+            .expect("APE 应返回错误");
         assert_eq!(err.code(), "decode");
     }
 
     #[test]
     fn error_message_mentions_ape_and_file_name() {
-        let err = open(Path::new("C:/music/周杰伦 - 晴天.ape")).unwrap_err();
+        let err = open(Path::new("C:/music/周杰伦 - 晴天.ape"))
+            .err()
+            .expect("APE 应返回错误");
         let msg = err.to_string();
         assert!(msg.contains("APE"), "{msg}");
         assert!(msg.contains("晴天"), "{msg}");

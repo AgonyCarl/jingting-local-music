@@ -9,9 +9,7 @@
 //! **实时安全**：`process` / `set_input_rate` / `reset` 不分配内存、不加锁、不 panic。
 
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
-use rubato::{
-    Adjustable, Async, FixedAsync, Resampler as RubatoResampler, SincInterpolationParameters,
-};
+use rubato::{Async, FixedAsync, Resampler as RubatoResampler, SincInterpolationParameters};
 
 use crate::error::{AppError, AppResult};
 

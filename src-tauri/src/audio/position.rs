@@ -157,7 +157,7 @@ impl PositionEstimator {
             return clamp(st.anchor_ms, st.duration_ms);
         }
 
-        let wall = f64::from(st.anchor_ms)
+        let wall = st.anchor_ms as f64
             + st.anchor_at.elapsed().as_secs_f64() * 1000.0 * f64::from(st.tempo);
         let frames_pos = self.frames_position_ms(&st);
 
@@ -167,7 +167,7 @@ impl PositionEstimator {
             st.anchor_ms = corrected;
             st.anchor_at = Instant::now();
             st.anchor_frames = self.frames.load(Ordering::Relaxed);
-            f64::from(corrected)
+            corrected as f64
         } else {
             wall
         };
@@ -184,7 +184,7 @@ impl PositionEstimator {
             .load(Ordering::Relaxed)
             .saturating_sub(st.anchor_frames)
             .saturating_sub(latency);
-        f64::from(st.anchor_ms) + (delta as f64 / rate) * 1000.0 * f64::from(st.tempo)
+        st.anchor_ms as f64 + (delta as f64 / rate) * 1000.0 * f64::from(st.tempo)
     }
 
     /// 内部：按当前状态估算位置（不触发漂移校正）。
@@ -192,7 +192,7 @@ impl PositionEstimator {
         if !st.running {
             return clamp(st.anchor_ms, st.duration_ms);
         }
-        let wall = f64::from(st.anchor_ms)
+        let wall = st.anchor_ms as f64
             + st.anchor_at.elapsed().as_secs_f64() * 1000.0 * f64::from(st.tempo);
         clamp_f64(wall, st.duration_ms)
     }
@@ -217,6 +217,8 @@ fn clamp_f64(v: f64, duration_ms: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use std::time::Duration;
 
     use super::*;
 
