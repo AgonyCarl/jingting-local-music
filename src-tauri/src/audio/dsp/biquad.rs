@@ -158,7 +158,10 @@ mod tests {
     fn far_band_is_untouched() {
         // 31Hz 提升 12dB 时，10kHz 处增益应接近 0dB
         let measured = measure_gain_db(10_000.0, 12.0, 48_000);
-        assert!(measured.abs() < 0.5, "远端频点增益应接近 0dB，实测 {measured:.2}");
+        assert!(
+            measured.abs() < 0.5,
+            "远端频点增益应接近 0dB，实测 {measured:.2}"
+        );
     }
 
     #[test]

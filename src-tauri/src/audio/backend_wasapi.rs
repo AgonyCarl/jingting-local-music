@@ -34,7 +34,9 @@ impl WasapiBackend {
     }
 
     fn unsupported<T>() -> AppResult<T> {
-        Err(AppError::AudioDevice(WASAPI_UNSUPPORTED_MESSAGE.to_string()))
+        Err(AppError::AudioDevice(
+            WASAPI_UNSUPPORTED_MESSAGE.to_string(),
+        ))
     }
 }
 

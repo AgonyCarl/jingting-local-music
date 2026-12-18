@@ -48,7 +48,10 @@ impl std::fmt::Debug for PositionEstimator {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PositionEstimator")
             .field("out_rate", &self.out_rate.load(Ordering::Relaxed))
-            .field("latency_frames", &self.latency_frames.load(Ordering::Relaxed))
+            .field(
+                "latency_frames",
+                &self.latency_frames.load(Ordering::Relaxed),
+            )
             .finish()
     }
 }
@@ -292,7 +295,10 @@ mod tests {
         est.set_running(true);
         frames.store(48_000, Ordering::Relaxed);
         let pos = est.position_ms();
-        assert!((1900..=2100).contains(&pos), "2 倍速 1 秒墙钟应走 2 秒源时间，实测 {pos}");
+        assert!(
+            (1900..=2100).contains(&pos),
+            "2 倍速 1 秒墙钟应走 2 秒源时间，实测 {pos}"
+        );
     }
 
     #[test]
@@ -317,7 +323,10 @@ mod tests {
         frames.store(0, Ordering::Relaxed);
         est.reanchor(5_000);
         let pos = est.position_ms();
-        assert!((5_000..=5_200).contains(&pos), "重新锚定后应从 5000ms 起算，实测 {pos}");
+        assert!(
+            (5_000..=5_200).contains(&pos),
+            "重新锚定后应从 5000ms 起算，实测 {pos}"
+        );
     }
 
     #[test]

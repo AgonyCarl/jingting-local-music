@@ -103,7 +103,10 @@ impl Resampler {
         let ratio = f64::from(self.out_rate) / f64::from(in_rate);
         if let Some(adj) = self.inner.as_adjustable() {
             // 比率越界时静默保持原比率，绝不 panic。
-            let _ = adj.set_resample_ratio(ratio.clamp(1.0 / MAX_RELATIVE_RATIO, MAX_RELATIVE_RATIO), false);
+            let _ = adj.set_resample_ratio(
+                ratio.clamp(1.0 / MAX_RELATIVE_RATIO, MAX_RELATIVE_RATIO),
+                false,
+            );
         }
     }
 
@@ -147,12 +150,14 @@ impl Resampler {
                     Ok(a) => a,
                     Err(_) => break,
                 };
-                let mut adapter_out =
-                    match InterleavedSlice::new_mut(&mut self.block[..out_len], self.channels, out_frames)
-                    {
-                        Ok(a) => a,
-                        Err(_) => break,
-                    };
+                let mut adapter_out = match InterleavedSlice::new_mut(
+                    &mut self.block[..out_len],
+                    self.channels,
+                    out_frames,
+                ) {
+                    Ok(a) => a,
+                    Err(_) => break,
+                };
                 match self
                     .inner
                     .process_into_buffer(&adapter_in, &mut adapter_out, None)

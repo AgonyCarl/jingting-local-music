@@ -37,9 +37,7 @@ pub struct Equalizer {
 impl Equalizer {
     /// 以给定采样率构造一个全平（0dB）均衡器。
     pub fn new(sample_rate: u32) -> Self {
-        let bands = std::array::from_fn(|i| {
-            Biquad::peaking(EQ_FREQS[i], EQ_Q, 0.0, sample_rate)
-        });
+        let bands = std::array::from_fn(|i| Biquad::peaking(EQ_FREQS[i], EQ_Q, 0.0, sample_rate));
         Self {
             bands,
             enabled: false,
@@ -202,7 +200,18 @@ mod tests {
     #[test]
     fn non_finite_gains_fall_back_to_zero() {
         let mut eq = Equalizer::new(48_000);
-        eq.set_gains([f32::NAN, f32::INFINITY, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        eq.set_gains([
+            f32::NAN,
+            f32::INFINITY,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        ]);
         let g = eq.gains();
         assert_eq!(g[0], 0.0);
         assert_eq!(g[1], 0.0);
@@ -222,10 +231,7 @@ mod tests {
         eq.process(&mut buf, 1);
         let after = rms_db(&buf);
         let delta = after - before;
-        assert!(
-            delta < 11.0,
-            "过渡期内增益不应一步到位，实测 {delta:.2}dB"
-        );
+        assert!(delta < 11.0, "过渡期内增益不应一步到位，实测 {delta:.2}dB");
     }
 
     #[test]

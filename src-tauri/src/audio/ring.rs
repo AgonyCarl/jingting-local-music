@@ -83,7 +83,10 @@ impl RingConsumer {
 /// `capacity` 为样本数（交织样本，非帧）。
 pub fn create(capacity: usize) -> (RingProducer, RingConsumer) {
     let (producer, consumer) = RingBuffer::<f32>::new(capacity.max(1024));
-    (RingProducer { inner: producer }, RingConsumer { inner: consumer })
+    (
+        RingProducer { inner: producer },
+        RingConsumer { inner: consumer },
+    )
 }
 
 /// 按「秒数 × 采样率 × 声道数」估算缓冲容量。

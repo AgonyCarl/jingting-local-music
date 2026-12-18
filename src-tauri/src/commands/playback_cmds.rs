@@ -38,9 +38,7 @@ pub fn play_track(
     queue_ids: Option<Vec<i64>>,
     start_index: Option<u32>,
 ) -> AppResult<()> {
-    state
-        .engine
-        .play_track(track_id, queue_ids, start_index)
+    state.engine.play_track(track_id, queue_ids, start_index)
 }
 
 /// 播放 / 暂停切换。
@@ -216,7 +214,9 @@ pub fn set_audio_device(state: State<'_, AppState>, device_id: Option<String>) -
 #[tauri::command]
 pub fn get_play_history(state: State<'_, AppState>, limit: u32) -> AppResult<Vec<Track>> {
     let limit = limit.clamp(1, HISTORY_LIMIT_MAX);
-    state.db.read(|conn| history_repo::recent_tracks(conn, limit))
+    state
+        .db
+        .read(|conn| history_repo::recent_tracks(conn, limit))
 }
 
 /// 清空播放历史（不动 `track.play_count`）。

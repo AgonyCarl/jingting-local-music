@@ -146,7 +146,10 @@ mod tests {
 
         assert!(total_a > 0, "原速应产生输出");
         assert!(total_b > 0, "倍速应产生输出");
-        assert!(total_b < total_a, "2 倍速输出应少于原速：{total_b} vs {total_a}");
+        assert!(
+            total_b < total_a,
+            "2 倍速输出应少于原速：{total_b} vs {total_a}"
+        );
     }
 
     #[test]

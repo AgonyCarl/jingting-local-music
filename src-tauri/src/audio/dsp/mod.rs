@@ -154,11 +154,11 @@ impl DspChain {
         eq.set_enabled(cfg.eq_enabled);
 
         let resampler = Resampler::new(out_rate, out_channels).ok();
-        let stretcher: Option<Box<dyn TimeStretcher>> = match WsolaStretcher::new(out_rate, out_channels)
-        {
-            Ok(s) => Some(Box::new(s)),
-            Err(_) => None,
-        };
+        let stretcher: Option<Box<dyn TimeStretcher>> =
+            match WsolaStretcher::new(out_rate, out_channels) {
+                Ok(s) => Some(Box::new(s)),
+                Err(_) => None,
+            };
 
         let mut gain = LoudnessGain::new();
         gain.enabled = cfg.normalize;

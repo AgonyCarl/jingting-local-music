@@ -689,8 +689,7 @@ impl PlaybackEngine {
         };
         let track_id = track_id
             .ok_or_else(|| AppError::InvalidArgument("当前没有正在播放的曲目".to_string()))?;
-        let path = path
-            .ok_or_else(|| AppError::InvalidArgument("当前曲目路径缺失".to_string()))?;
+        let path = path.ok_or_else(|| AppError::InvalidArgument("当前曲目路径缺失".to_string()))?;
         self.require_output()?;
 
         let target = if duration > 0 {
@@ -880,7 +879,11 @@ impl PlaybackEngine {
         // 设备换了：把当前曲目重新喂一遍（generation 自增会作废旧音频）。
         let (track_id, path, pos) = {
             let ctrl = lock(&self.ctrl);
-            (ctrl.track_id, ctrl.path.clone(), self.estimator.position_ms())
+            (
+                ctrl.track_id,
+                ctrl.path.clone(),
+                self.estimator.position_ms(),
+            )
         };
         if let (Some(id), Some(path)) = (track_id, path) {
             self.request_load(id, path, pos, true);

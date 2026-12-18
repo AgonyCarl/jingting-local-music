@@ -204,9 +204,7 @@ impl SymphoniaDecoder {
                 return Ok(());
             }
         }
-        Err(AppError::Decode(
-            "无法确定音频采样率 / 声道数".to_string(),
-        ))
+        Err(AppError::Decode("无法确定音频采样率 / 声道数".to_string()))
     }
 }
 
@@ -265,9 +263,7 @@ impl Decoder for SymphoniaDecoder {
     fn seek(&mut self, pos: Duration, mode: SeekMode) -> AppResult<Duration> {
         let secs = pos.as_secs_f64();
         if !secs.is_finite() || secs < 0.0 {
-            return Err(AppError::InvalidArgument(format!(
-                "seek 位置非法：{secs}"
-            )));
+            return Err(AppError::InvalidArgument(format!("seek 位置非法：{secs}")));
         }
         let time = Time::try_from_secs_f64(secs)
             .ok_or_else(|| AppError::InvalidArgument(format!("seek 位置超出范围：{secs}")))?;
@@ -375,7 +371,9 @@ mod tests {
         let path = dir.path().join("tone.wav");
         write_wav(&path, 44_100, 2.0);
         let mut dec = open(&path).unwrap();
-        let landed = dec.seek(Duration::from_millis(1000), SeekMode::Coarse).unwrap();
+        let landed = dec
+            .seek(Duration::from_millis(1000), SeekMode::Coarse)
+            .unwrap();
         assert!(landed.as_secs_f64() >= 0.9);
         let buf = dec.next_buffer().unwrap();
         assert!(buf.is_some(), "seek 后应能继续解码");
