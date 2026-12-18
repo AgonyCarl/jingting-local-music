@@ -19,7 +19,7 @@
 use std::path::PathBuf;
 
 use serde_json::{Map, Value};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_autostart::AutoLaunchManager;
 
 use crate::db::settings_repo;
