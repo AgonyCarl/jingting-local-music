@@ -108,15 +108,17 @@ mod tests {
     use super::*;
 
     /// 用正弦波测量滤波器在某个频点的实际增益（dB）。
-    fn measure_gain_db(freq: f32, gain_db: f32, sample_rate: u32) -> f64 {
-        let mut biquad = Biquad::peaking(freq, 1.414, gain_db, sample_rate);
+    ///
+    /// `center_hz` 是滤波器中心频率，`probe_hz` 是用来激励的正弦频率。
+    fn measure_gain_db_at(center_hz: f32, probe_hz: f32, gain_db: f32, sample_rate: u32) -> f64 {
+        let mut biquad = Biquad::peaking(center_hz, 1.414, gain_db, sample_rate);
         let total = sample_rate as usize * 2;
         let settle = sample_rate as usize / 2;
         let mut peak_in = 0.0_f64;
         let mut peak_out = 0.0_f64;
         for i in 0..total {
             let t = i as f64 / f64::from(sample_rate);
-            let x = (2.0 * PI * f64::from(freq) * t).sin();
+            let x = (2.0 * PI * f64::from(probe_hz) * t).sin();
             let y = biquad.tick(x, 0);
             if i >= settle {
                 peak_in = peak_in.max(x.abs());
@@ -124,6 +126,11 @@ mod tests {
             }
         }
         20.0 * (peak_out / peak_in).log10()
+    }
+
+    /// 中心频率与探测频率相同时的便捷写法。
+    fn measure_gain_db(freq: f32, gain_db: f32, sample_rate: u32) -> f64 {
+        measure_gain_db_at(freq, freq, gain_db, sample_rate)
     }
 
     #[test]
@@ -157,7 +164,7 @@ mod tests {
     #[test]
     fn far_band_is_untouched() {
         // 31Hz 提升 12dB 时，10kHz 处增益应接近 0dB
-        let measured = measure_gain_db(10_000.0, 12.0, 48_000);
+        let measured = measure_gain_db_at(31.0, 10_000.0, 12.0, 48_000);
         assert!(
             measured.abs() < 0.5,
             "远端频点增益应接近 0dB，实测 {measured:.2}"

@@ -125,6 +125,18 @@ pub fn open(path: &Path) -> AppResult<Box<dyn Decoder>> {
     Ok(Box::new(state))
 }
 
+/// 把秒数校验并转换成 symphonia 的 [`Time`]。
+///
+/// 负数 / 非有限值 / 超出可表示范围的位置一律返回 [`AppError::InvalidArgument`]，
+/// 绝不 panic、也不静默夹取到 0。
+fn seek_time(secs: f64) -> AppResult<Time> {
+    if !secs.is_finite() || secs < 0.0 {
+        return Err(AppError::InvalidArgument(format!("seek 位置非法：{secs}")));
+    }
+    Time::try_from_secs_f64(secs)
+        .ok_or_else(|| AppError::InvalidArgument(format!("seek 位置超出范围：{secs}")))
+}
+
 /// 由时间基 + 时长（或帧数 + 采样率）推算时长。
 fn compute_duration(
     time_base: Option<TimeBase>,
@@ -262,11 +274,7 @@ impl Decoder for SymphoniaDecoder {
 
     fn seek(&mut self, pos: Duration, mode: SeekMode) -> AppResult<Duration> {
         let secs = pos.as_secs_f64();
-        if !secs.is_finite() || secs < 0.0 {
-            return Err(AppError::InvalidArgument(format!("seek 位置非法：{secs}")));
-        }
-        let time = Time::try_from_secs_f64(secs)
-            .ok_or_else(|| AppError::InvalidArgument(format!("seek 位置超出范围：{secs}")))?;
+        let time = seek_time(secs)?;
         let sym_mode = match mode {
             SeekMode::Accurate => SymphoniaSeekMode::Accurate,
             SeekMode::Coarse => SymphoniaSeekMode::Coarse,
@@ -336,7 +344,11 @@ mod tests {
         let mut dec = open(&path).unwrap();
         assert_eq!(dec.props().sample_rate, 44_100);
         assert_eq!(dec.props().channels, 1);
-        assert_eq!(dec.props().codec, "pcm");
+        assert!(
+            dec.props().codec.starts_with("pcm"),
+            "WAV 应识别为 PCM 编码，实际 {}",
+            dec.props().codec
+        );
 
         let mut total_frames = 0usize;
         while let Some(buf) = dec.next_buffer().unwrap() {
@@ -375,15 +387,13 @@ mod tests {
     }
 
     #[test]
-    fn seek_rejects_negative_position() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("tone.wav");
-        write_wav(&path, 44_100, 0.5);
-        let mut dec = open(&path).unwrap();
-        let err = dec
-            .seek(Duration::from_secs_f64(-1.0), SeekMode::Accurate)
-            .unwrap_err();
+    fn seek_rejects_invalid_position() {
+        // `Duration` 本身不可能为负（`Duration::from_secs_f64(-1.0)` 会直接 panic），
+        // 负值 / 非有限值只可能来自内部换算，因此这里直接校验换算函数。
+        let err = seek_time(-1.0).err().expect("负位置应被拒绝");
         assert_eq!(err.code(), "invalid_argument");
+        assert!(seek_time(f64::NAN).is_err());
+        assert!(seek_time(0.0).is_ok());
     }
 
     #[test]

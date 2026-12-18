@@ -154,11 +154,18 @@ impl DspChain {
         eq.set_enabled(cfg.eq_enabled);
 
         let resampler = Resampler::new(out_rate, out_channels).ok();
-        let stretcher: Option<Box<dyn TimeStretcher>> =
+        let (stretcher, stretch_unit): (Option<Box<dyn TimeStretcher>>, usize) =
             match WsolaStretcher::new(out_rate, out_channels) {
-                Ok(s) => Some(Box::new(s)),
-                Err(_) => None,
+                Ok(s) => {
+                    let unit = s.unit().max(1);
+                    (Some(Box::new(s) as Box<dyn TimeStretcher>), unit)
+                }
+                Err(_) => (None, 1),
             };
+        // 变速器的 `pull` 要求输出缓冲长度是 `unit` 的整数倍：`Vec::with_capacity`
+        // 的 `len` 是 0，直接传给 `pull` 会永远拿不到任何输出（变速等于静音）。
+        // 因此 scratch 必须一次性填充到对齐长度。
+        let scratch_len = (STAGE_CAP / stretch_unit).max(1) * stretch_unit;
 
         let mut gain = LoudnessGain::new();
         gain.enabled = cfg.normalize;
@@ -181,7 +188,7 @@ impl DspChain {
             mixed: Vec::with_capacity(STAGE_CAP),
             resampled: Vec::with_capacity(STAGE_CAP),
             stretched: Vec::with_capacity(STAGE_CAP),
-            scratch: Vec::with_capacity(STAGE_CAP),
+            scratch: vec![0.0; scratch_len],
             outbox: Vec::with_capacity(OUTBOX_CAP),
             outbox_pos: 0,
             last_frames_out: 0,
@@ -238,7 +245,8 @@ impl DspChain {
         self.mixed.clear();
         self.resampled.clear();
         self.stretched.clear();
-        self.scratch.clear();
+        // `scratch` 是纯临时缓冲，长度必须保持为变速器 `unit` 的整数倍，
+        // 因此这里**不能** `clear()`（`len` 归零会让变速器永远拿不到输出）。
         self.outbox.clear();
         self.outbox_pos = 0;
         self.fade = 0.0;
@@ -478,11 +486,16 @@ mod tests {
         };
         let mut c = DspChain::new(cfg);
         c.fade_to(1.0, 1);
-        let input = vec![1.0f32, 1.0, 1.0, 1.0];
-        let mut out = vec![0.0f32; 4];
+        let input = vec![1.0f32; 4096 * 2];
+        let mut out = vec![0.0f32; 4096];
         c.process(&input, &mut out, 2);
-        // 平均值仍为 1.0（限幅阈值 0.95 之上会被压）
-        assert!(out[0] <= 1.0 && out[0] > 0.5);
+        // 前 1ms 是淡入（`out[0]` 接近 0），所以取淡入结束之后的样本断言：
+        // 两个声道都是 1.0 → 下混平均仍为 1.0，软限幅（阈值 0.95）会把它压到 0.95。
+        let tail = &out[256..];
+        assert!(
+            tail.iter().all(|v| *v <= 1.0 && *v > 0.5),
+            "立体声 1.0 下混到单声道后应仍接近 1.0"
+        );
     }
 
     #[test]
@@ -514,11 +527,18 @@ mod tests {
             ..DspConfig::default()
         });
         assert_eq!(c.tempo(), 2.0);
-        let input = tone(440.0, 48_000, 16_384, 2);
+        // 变速器需要攒够一个分析窗口才会吐数据，因此多喂几轮再统计。
+        let input = tone(440.0, 48_000, 8192, 2);
         let mut out = vec![0.0f32; 16_384];
-        c.process(&input, &mut out, 2);
-        // 2 倍速应消耗约一半输入
-        assert!(c.last_frames_out() > 0);
+        let mut total_frames = 0usize;
+        for _ in 0..8 {
+            c.process(&input, &mut out, 2);
+            total_frames += c.last_frames_out();
+        }
+        assert!(
+            total_frames > 0,
+            "变速开启后应产生输出（否则变速路径是静音的）"
+        );
     }
 
     #[test]
@@ -597,13 +617,20 @@ mod tests {
             ..DspConfig::default()
         });
         c.eq.reset();
-        let input = tone(1000.0, 48_000, 48_000, 2);
-        let mut out = vec![0.0f32; 96_000];
+        // 输入幅度取 0.1：提升 12dB 后约 0.4，不会触发 0.95 的软限幅，
+        // 这样能量比才能真实反映均衡器增益（满幅输入会被限幅器削平）。
+        let input: Vec<f32> = tone(1000.0, 48_000, 16_384, 2)
+            .into_iter()
+            .map(|v| v * 0.1)
+            .collect();
+        let mut out = vec![0.0f32; input.len()];
         c.process(&input, &mut out, 2);
         let energy: f32 = out.iter().map(|v| v * v).sum();
-        let reference = tone(1000.0, 48_000, 48_000, 2);
-        let ref_energy: f32 = reference.iter().map(|v| v * v).sum();
-        assert!(energy > ref_energy * 4.0, "1kHz 提升 12dB 后能量应显著增加");
+        let ref_energy: f32 = input.iter().map(|v| v * v).sum();
+        assert!(
+            energy > ref_energy * 4.0,
+            "1kHz 提升 12dB 后能量应显著增加（{energy} vs {ref_energy}）"
+        );
     }
 
     #[test]

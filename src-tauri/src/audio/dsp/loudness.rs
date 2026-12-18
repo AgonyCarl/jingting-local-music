@@ -144,10 +144,13 @@ mod tests {
     fn gain_is_clamped() {
         let mut g = LoudnessGain::new();
         g.enabled = true;
+        // 低于 -70 LUFS 视为「没有有效测量」，按 0dB 播放（与 measure_lufs 一致）
         g.set_track(Some(-90.0));
         assert_eq!(g.gain_db, 0.0);
-        g.set_track(Some(-80.0));
+        // 极安静但有效的录音：增益被钳制到 +12dB
+        g.set_track(Some(-40.0));
         assert_eq!(g.gain_db, MAX_GAIN_DB);
+        // 极响的录音：增益被钳制到 -24dB
         g.set_track(Some(20.0));
         assert_eq!(g.gain_db, MIN_GAIN_DB);
     }

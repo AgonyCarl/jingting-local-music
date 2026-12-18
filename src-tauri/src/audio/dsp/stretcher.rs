@@ -37,10 +37,13 @@ pub struct WsolaStretcher {
 
 impl WsolaStretcher {
     /// 以给定采样率与声道数构造。
+    ///
+    /// 采样率 / 声道数为 0 时返回 [`AppError::InvalidArgument`]，
+    /// 不做静默兜底（0 会让 wsola 的分析窗口退化）。
     pub fn new(sample_rate: u32, channels: u16) -> AppResult<Self> {
-        let sr = NonZeroU32::new(sample_rate.max(1))
+        let sr = NonZeroU32::new(sample_rate)
             .ok_or_else(|| AppError::InvalidArgument("采样率必须大于 0".into()))?;
-        let ch = NonZeroU16::new(channels.max(1))
+        let ch = NonZeroU16::new(channels)
             .ok_or_else(|| AppError::InvalidArgument("声道数必须大于 0".into()))?;
         let inner = TimeStretch::new(sr, ch)
             .map_err(|e| AppError::Decode(format!("变速器初始化失败: {e}")))?;

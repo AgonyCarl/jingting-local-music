@@ -274,14 +274,35 @@ impl PlaybackQueue {
     }
 
     /// 把游标直接定位到 `index`（越界时钳制）。返回实际游标。
+    ///
+    /// **不重新洗牌**：随机模式下只在现有排列里移动 `shuffle_pos`。
+    /// 若这里重新洗牌，「下一首」每次都会换一张新排列，
+    /// 结果是一轮播放里出现重复曲目并遗漏另一部分。
     pub fn set_cursor(&mut self, index: usize) -> usize {
         if self.ids.is_empty() {
             self.cursor = 0;
             return 0;
         }
         self.cursor = index.min(self.ids.len() - 1);
-        self.sync_shuffle();
+        self.locate_in_shuffle();
         self.cursor
+    }
+
+    /// 在现有洗牌排列里找到当前游标所在位置。
+    ///
+    /// 排列里找不到（说明队列内容变过）时退回重新洗牌。
+    fn locate_in_shuffle(&mut self) {
+        if self.mode != PlayMode::Shuffle {
+            return;
+        }
+        if self.shuffle.is_empty() {
+            self.reshuffle();
+            return;
+        }
+        match self.shuffle.iter().position(|v| *v == self.cursor) {
+            Some(pos) => self.shuffle_pos = pos,
+            None => self.reshuffle(),
+        }
     }
 
     /// 下一首的下标；`None` 表示「播完即停」。
