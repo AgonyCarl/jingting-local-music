@@ -1,12 +1,23 @@
-//! Tauri Builder 组装（架构 §3.3 `app.rs`）：插件、状态、命令、窗口。
+//! Tauri Builder 组装（架构 §3.3 `app.rs`）：插件、状态、命令、协议、窗口。
 //!
-//! T01 只注册已核实 API 的最小插件集：
-//! - `dialog`（选择音乐文件夹，T02/T04 使用）；
-//! - `opener`（在资源管理器中显示文件）；
-//! - `window-state`（窗口位置/大小记忆）。
+//! ## 插件
 //!
-//! `single-instance`（T05）、`global-shortcut` / `autostart`（P1）、
-//! `tauri-plugin-log`（与 tracing 冲突，改用 `logging.rs`）暂不注册。
+//! | 插件 | 用途 |
+//! | --- | --- |
+//! | `single-instance` | 文件关联双击时把路径转发给已在运行的实例（T05） |
+//! | `dialog` | 选择音乐文件夹；关闭行为询问 |
+//! | `opener` | 在资源管理器中显示文件 / 用默认程序打开 |
+//! | `window-state` | 窗口位置 / 大小记忆 |
+//! | `autostart` | 开机自启 `[P1]` |
+//!
+//! `global-shortcut`（全局热键 `[P1]`）与 `tauri-plugin-log`（与 tracing 冲突，
+//! 改用 `logging.rs`）暂不注册。
+//!
+//! ## 桌面集成
+//!
+//! - `cover://` 自定义协议：`register_uri_scheme_protocol`（封面不经过 IPC）；
+//! - 系统托盘：`desktop::tray::init`；
+//! - 关闭行为：`on_window_event` 里拦 `CloseRequested`。
 //!
 //! ## 启动顺序（架构 §8「冷启动 < 2s」）
 //!
@@ -20,6 +31,7 @@ use std::time::Duration;
 use tauri::Manager;
 
 use crate::config::AppPaths;
+use crate::desktop::{cli, cover_protocol, tray, window as desktop_window};
 use crate::state::AppState;
 
 /// 首屏渲染后延迟多久再启动文件监控（架构 §8）。
@@ -45,14 +57,34 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let shared_paths = Arc::new(paths);
 
     tauri::Builder::default()
+        // 单实例必须第一个注册：第二个进程在其它插件初始化之前就要把 argv 交出去。
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            cli::handle_second_instance(app, argv);
+        }))
         .plugin(tauri_plugin_dialog::init::<tauri::Wry>())
         .plugin(tauri_plugin_opener::init::<tauri::Wry>())
         .plugin(tauri_plugin_window_state::Builder::new().build::<tauri::Wry>())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
+        .register_uri_scheme_protocol(cover_protocol::SCHEME, cover_protocol::handle)
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                desktop_window::on_close_requested(window, api);
+            }
+        })
         .setup(move |app| {
             let handle = app.handle().clone();
             let state = AppState::new(Arc::clone(&shared_paths), handle)?;
-            state.push_launch_files(collect_launch_files());
+            let launch = cli::parse(std::env::args_os());
+            state.push_launch_files(launch.files);
             app.manage(state);
+
+            tray::init(app.handle())?;
+            if launch.mini {
+                desktop_window::apply_mini_mode(app.handle(), true);
+            }
 
             // 文件监控延后启动：先让首屏渲染出来。
             let delayed = app.handle().clone();
@@ -128,22 +160,36 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             crate::commands::playback_cmds::set_audio_device,
             crate::commands::playback_cmds::get_play_history,
             crate::commands::playback_cmds::clear_play_history,
+            // ---- 歌单（T05，9 个）----
+            crate::commands::playlist_cmds::list_playlists,
+            crate::commands::playlist_cmds::create_playlist,
+            crate::commands::playlist_cmds::rename_playlist,
+            crate::commands::playlist_cmds::delete_playlist,
+            crate::commands::playlist_cmds::add_tracks_to_playlist,
+            crate::commands::playlist_cmds::remove_track_from_playlist,
+            crate::commands::playlist_cmds::reorder_playlist_track,
+            crate::commands::playlist_cmds::export_playlist_m3u,
+            crate::commands::playlist_cmds::import_playlist_m3u,
+            // ---- 设置（T05，7 个）----
+            crate::commands::settings_cmds::get_settings,
+            crate::commands::settings_cmds::set_setting,
+            crate::commands::settings_cmds::set_theme,
+            crate::commands::settings_cmds::get_shortcuts,
+            crate::commands::settings_cmds::set_shortcut,
+            crate::commands::settings_cmds::set_autostart,
+            crate::commands::settings_cmds::set_close_behavior,
+            // ---- 系统（T05，7 个；`get_version` 已在上面注册）----
+            crate::commands::system_cmds::open_path_externally,
+            crate::commands::system_cmds::import_dropped_paths,
+            crate::commands::system_cmds::take_launch_files,
+            crate::commands::system_cmds::set_mini_mode,
+            crate::commands::system_cmds::set_fullscreen,
+            crate::commands::system_cmds::quit_app,
+            crate::commands::system_cmds::check_webview2,
         ])
         .run(tauri::generate_context!())?;
 
     Ok(())
-}
-
-/// 收集命令行 / 文件关联传入的路径（架构 §3.3 `desktop/cli.rs` 的最小实现）。
-///
-/// T05 会在 `desktop/cli.rs` 里补上单实例转发；这里只做「能用的最小版本」：
-/// 跳过以 `-` 开头的开关参数与 Tauri 注入的内部参数，只保留真实存在的路径。
-fn collect_launch_files() -> Vec<String> {
-    std::env::args()
-        .skip(1)
-        .filter(|arg| !arg.starts_with('-'))
-        .filter(|arg| std::path::Path::new(arg).exists())
-        .collect()
 }
 
 #[cfg(test)]
@@ -158,9 +204,9 @@ mod tests {
     }
 
     #[test]
-    fn collect_launch_files_never_panics() {
-        // 测试进程自身没有音频参数，函数必须安全返回（可能为空）。
-        let files = collect_launch_files();
-        assert!(files.iter().all(|file| !file.starts_with('-')));
+    fn cli_parse_never_panics_on_real_argv() {
+        // 测试进程自身没有音频参数，解析必须安全返回（可能为空）。
+        let parsed = cli::parse(std::env::args_os());
+        assert!(parsed.files.iter().all(|file| !file.starts_with('-')));
     }
 }
