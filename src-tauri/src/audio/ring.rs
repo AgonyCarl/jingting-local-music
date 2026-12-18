@@ -1,0 +1,145 @@
+//! 无锁 SPSC 环形缓冲（架构 §3.3 `audio/ring.rs`、§7 播放引擎内部管线）。
+//!
+//! 底层使用 `rtrb`（单生产者单消费者，读写均为 lock-free / wait-free）。
+//! 生产者只有「解码线程」，消费者只有「音频回调线程」，二者永不加锁。
+//!
+//! 缓冲区在引擎启动时一次性分配，运行期不再分配堆内存。
+
+use rtrb::{Consumer, Producer, RingBuffer};
+
+/// 环形缓冲的生产端（解码线程独占）。
+#[derive(Debug)]
+pub struct RingProducer {
+    inner: Producer<f32>,
+}
+
+impl RingProducer {
+    /// 剩余可写样本数。
+    pub fn available(&self) -> usize {
+        self.inner.slots()
+    }
+
+    /// 消费者是否已被丢弃（输出流关闭时为 true）。
+    pub fn is_abandoned(&self) -> bool {
+        self.inner.is_abandoned()
+    }
+
+    /// 缓冲区总容量（样本数）。
+    pub fn capacity(&self) -> usize {
+        self.inner.buffer().capacity()
+    }
+
+    /// 尽可能写入样本，返回实际写入数量。
+    ///
+    /// 不阻塞、不分配；空间不足时只写入能放下的部分。
+    pub fn push_slice(&mut self, samples: &[f32]) -> usize {
+        let (pushed, _rest) = self.inner.push_partial_slice(samples);
+        pushed.len()
+    }
+}
+
+/// 环形缓冲的消费端（音频回调线程独占）。
+#[derive(Debug)]
+pub struct RingConsumer {
+    inner: Consumer<f32>,
+}
+
+impl RingConsumer {
+    /// 当前可读样本数。
+    pub fn available(&self) -> usize {
+        self.inner.slots()
+    }
+
+    /// 缓冲区是否为空。
+    pub fn is_empty(&self) -> bool {
+        self.inner.is_empty()
+    }
+
+    /// 尽可能填充 `dst`，返回实际填充的样本数。
+    ///
+    /// **实时安全**：不阻塞、不分配、不加锁。回调线程唯一允许的读路径。
+    pub fn pop_into(&mut self, dst: &mut [f32]) -> usize {
+        let (filled, _rest) = self.inner.pop_partial_slice(dst);
+        filled.len()
+    }
+
+    /// 丢弃缓冲区内全部残留样本（generation 切换时用于作废在途音频）。
+    ///
+    /// **实时安全**：只做指针推进，不拷贝、不分配。
+    pub fn discard_all(&mut self) -> usize {
+        let mut dropped = 0usize;
+        while self.inner.slots() > 0 {
+            match self.inner.pop() {
+                Ok(_) => dropped += 1,
+                Err(_) => break,
+            }
+        }
+        dropped
+    }
+}
+
+/// 创建一对生产者 / 消费者。
+///
+/// `capacity` 为样本数（交织样本，非帧）。
+pub fn create(capacity: usize) -> (RingProducer, RingConsumer) {
+    let (producer, consumer) = RingBuffer::<f32>::new(capacity.max(1024));
+    (RingProducer { inner: producer }, RingConsumer { inner: consumer })
+}
+
+/// 按「秒数 × 采样率 × 声道数」估算缓冲容量。
+pub fn capacity_for(seconds: u32, sample_rate: u32, channels: u16) -> usize {
+    let frames = seconds as u64 * sample_rate as u64;
+    let samples = frames * channels.max(1) as u64;
+    usize::try_from(samples).unwrap_or(1 << 20).max(1 << 16)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+
+    #[test]
+    fn push_and_pop_roundtrip() {
+        let (mut p, mut c) = create(1024);
+        let data: Vec<f32> = (0..100).map(|i| i as f32).collect();
+        assert_eq!(p.push_slice(&data), 100);
+        let mut out = vec![0.0f32; 100];
+        assert_eq!(c.pop_into(&mut out), 100);
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn pop_into_partial_when_not_enough_data() {
+        let (mut p, mut c) = create(1024);
+        assert_eq!(p.push_slice(&[1.0, 2.0, 3.0]), 3);
+        let mut out = vec![0.0f32; 10];
+        assert_eq!(c.pop_into(&mut out), 3);
+        assert_eq!(&out[..3], &[1.0, 2.0, 3.0]);
+        assert!(c.is_empty());
+    }
+
+    #[test]
+    fn push_is_clamped_to_capacity() {
+        let (mut p, _c) = create(1024);
+        let data = vec![0.5f32; 4096];
+        let pushed = p.push_slice(&data);
+        assert!(pushed <= p.capacity());
+        assert!(p.available() < 1024);
+    }
+
+    #[test]
+    fn discard_all_clears_ring() {
+        let (mut p, mut c) = create(1024);
+        assert_eq!(p.push_slice(&[1.0; 512]), 512);
+        assert_eq!(c.discard_all(), 512);
+        assert!(c.is_empty());
+        assert_eq!(c.available(), 0);
+    }
+
+    #[test]
+    fn capacity_for_has_floor() {
+        assert!(capacity_for(2, 48_000, 2) >= 192_000);
+        assert!(capacity_for(0, 8_000, 1) >= 1 << 16);
+    }
+}
