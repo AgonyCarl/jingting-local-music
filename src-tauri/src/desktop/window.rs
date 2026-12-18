@@ -82,10 +82,7 @@ pub fn apply_mini_mode(app: &AppHandle, enabled: bool) {
         let _ = window.set_decorations(true);
         let _ = window.set_always_on_top(false);
         let _ = window.set_resizable(true);
-        let _ = window.set_min_size(Some(LogicalSize::new(
-            NORMAL_MIN_SIZE.0,
-            NORMAL_MIN_SIZE.1,
-        )));
+        let _ = window.set_min_size(Some(LogicalSize::new(NORMAL_MIN_SIZE.0, NORMAL_MIN_SIZE.1)));
         let _ = window.set_size(LogicalSize::new(NORMAL_SIZE.0, NORMAL_SIZE.1));
         let _ = window.center();
     }
@@ -95,8 +92,7 @@ pub fn apply_mini_mode(app: &AppHandle, enabled: bool) {
 
 /// 切换全屏。
 pub fn set_fullscreen(app: &AppHandle, enabled: bool) -> AppResult<()> {
-    let window = main_window(app)
-        .ok_or_else(|| AppError::Internal("主窗口不存在".to_string()))?;
+    let window = main_window(app).ok_or_else(|| AppError::Internal("主窗口不存在".to_string()))?;
     window
         .set_fullscreen(enabled)
         .map_err(|err| AppError::Internal(format!("切换全屏失败: {err}")))

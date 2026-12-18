@@ -135,7 +135,10 @@ pub(crate) fn import_paths(
         if path.is_dir() {
             let canonical = std::fs::canonicalize(&path).unwrap_or(path);
             let text = canonical.to_string_lossy().to_string();
-            match state.db.write_tx(move |tx| source_repo::add(tx, &text, now)) {
+            match state
+                .db
+                .write_tx(move |tx| source_repo::add(tx, &text, now))
+            {
                 Ok(_) => {
                     to_scan.push(canonical);
                     added_folder = true;
@@ -158,7 +161,10 @@ pub(crate) fn import_paths(
         }
 
         let normalized = normalize_path(&path);
-        match state.db.read(|conn| track_repo::id_by_path(conn, &normalized)) {
+        match state
+            .db
+            .read(|conn| track_repo::id_by_path(conn, &normalized))
+        {
             Ok(Some(id)) => known_ids.push(id),
             Ok(None) => to_scan.push(path),
             Err(err) => {
@@ -259,7 +265,8 @@ pub(crate) fn attach_to_playlist_when_scanned(
             }
 
             let now = now_ms();
-            if let Err(err) = db.write_tx(move |tx| playlist_repo::add_tracks(tx, playlist_id, &ids, now))
+            if let Err(err) =
+                db.write_tx(move |tx| playlist_repo::add_tracks(tx, playlist_id, &ids, now))
             {
                 tracing::warn!(error = %err, playlist_id, "把扫描到的曲目加入歌单失败");
             }

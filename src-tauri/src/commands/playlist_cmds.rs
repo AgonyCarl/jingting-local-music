@@ -226,7 +226,10 @@ pub fn import_playlist_m3u(
         match Arc::clone(&state.scanner).start(ScanJob::Paths(pending.clone())) {
             Ok(_) => attach_to_playlist_when_scanned(&state, playlist_id, pending),
             Err(AppError::ScanInProgress) => {
-                tracing::info!(playlist_id, "已有扫描在跑，M3U 内的未入库曲目将在下次扫描时纳入");
+                tracing::info!(
+                    playlist_id,
+                    "已有扫描在跑，M3U 内的未入库曲目将在下次扫描时纳入"
+                );
             }
             Err(err) => tracing::warn!(error = %err, playlist_id, "M3U 触发扫描失败"),
         }

@@ -71,8 +71,7 @@ fn extract_key(path: &str) -> String {
 
 /// `cover_key` 必须是纯十六进制（blake3 hex），借此彻底挡住路径穿越。
 fn is_valid_key(key: &str) -> bool {
-    (MIN_KEY_LEN..=MAX_KEY_LEN).contains(&key.len())
-        && key.chars().all(|ch| ch.is_ascii_hexdigit())
+    (MIN_KEY_LEN..=MAX_KEY_LEN).contains(&key.len()) && key.chars().all(|ch| ch.is_ascii_hexdigit())
 }
 
 /// 解析 `?size=NNN`；非法或不在允许档位时返回 `None`。
@@ -150,7 +149,10 @@ fn build(status: StatusCode, content_type: &'static str, body: Vec<u8>) -> Respo
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, content_type)
-        .header(header::CACHE_CONTROL, format!("public, max-age={CACHE_MAX_AGE_SECONDS}"))
+        .header(
+            header::CACHE_CONTROL,
+            format!("public, max-age={CACHE_MAX_AGE_SECONDS}"),
+        )
         .body(body)
         .unwrap_or_else(|_| Response::new(Vec::new()))
 }
