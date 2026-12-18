@@ -390,7 +390,7 @@ mod tests {
     fn seek_rejects_invalid_position() {
         // `Duration` 本身不可能为负（`Duration::from_secs_f64(-1.0)` 会直接 panic），
         // 负值 / 非有限值只可能来自内部换算，因此这里直接校验换算函数。
-        let err = seek_time(-1.0).err().expect("负位置应被拒绝");
+        let err = seek_time(-1.0).expect_err("负位置应被拒绝");
         assert_eq!(err.code(), "invalid_argument");
         assert!(seek_time(f64::NAN).is_err());
         assert!(seek_time(0.0).is_ok());
