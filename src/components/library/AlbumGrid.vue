@@ -5,7 +5,7 @@
  * 用「行虚拟化」：把网格按列数切行，虚拟滚动只渲染可见行；
  * `count` 为行数（= ceil(total / columns)），数据来自滑动窗口。
  */
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import AlbumCard from '@/components/library/AlbumCard.vue';
 import { useLibraryStore } from '@/stores/library';
@@ -56,7 +56,7 @@ const columnCount = computed(() => {
 const rowHeight = computed(() => props.cardSize + TEXT_HEIGHT + GAP);
 
 const rowCount = computed(() => {
-  const total = libraryStore.albumTotal.value;
+  const total = libraryStore.albumTotal;
   return Math.ceil(total / columnCount.value);
 });
 
@@ -102,7 +102,7 @@ const visibleAlbums = computed(() => {
   for (let row = start; row < end; row += 1) {
     for (let col = 0; col < columns; col += 1) {
       const index = row * columns + col;
-      if (index >= libraryStore.albumTotal.value) {
+      if (index >= libraryStore.albumTotal) {
         break;
       }
       items.push({ album: libraryStore.albumAt(index), index });
@@ -123,6 +123,11 @@ function syncRange(): void {
 
 /** 把窗口需求登记与滚动解耦到下一帧。 */
 const scheduleSync = rafThrottle(syncRange);
+
+/** 视图打开完成（total 变化）或列数变化后补登记一次需求。 */
+watch([rowCount, columnCount], () => {
+  scheduleSync();
+});
 
 function handleScroll(): void {
   onScroll();

@@ -492,6 +492,41 @@ export const useLibraryStore = defineStore('library', () => {
     return trackWindow.windowSize + albumWindow.windowSize + artistWindow.windowSize;
   }
 
+  /* ---------- 窗口需求登记（虚拟滚动 range-change 调用） ---------- */
+
+  /**
+   * 登记歌曲窗口的需求区间 `[start, end)`。
+   *
+   * 非阻塞：真正的分页请求由 `SlidingWindow` 内部 worker 串行执行。
+   *
+   * @param start 视口起始绝对下标
+   * @param end 视口结束绝对下标（不含）
+   */
+  function ensureTrackRange(start: number, end: number): void {
+    trackWindow.ensureRange(start, end);
+  }
+
+  /** 登记专辑窗口的需求区间 `[start, end)`。 */
+  function ensureAlbumRange(start: number, end: number): void {
+    albumWindow.ensureRange(start, end);
+  }
+
+  /** 登记艺术家窗口的需求区间 `[start, end)`。 */
+  function ensureArtistRange(start: number, end: number): void {
+    artistWindow.ensureRange(start, end);
+  }
+
+  /** 当前窗口内已加载的曲目 id（「播放全部」等操作的兜底数据源）。 */
+  function loadedTrackIds(): number[] {
+    const ids: number[] = [];
+    for (const row of trackWindow.rows.value) {
+      if (row !== undefined) {
+        ids.push(row.id);
+      }
+    }
+    return ids;
+  }
+
   /* ---------- 音乐源 ---------- */
 
   const folders = ref<SourceFolder[]>([]);
@@ -610,6 +645,10 @@ export const useLibraryStore = defineStore('library', () => {
     trackAt,
     albumAt,
     artistAt,
+    ensureTrackRange,
+    ensureAlbumRange,
+    ensureArtistRange,
+    loadedTrackIds,
     windowRowCount,
     trackWindow,
     albumWindow,

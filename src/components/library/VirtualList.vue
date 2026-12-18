@@ -69,7 +69,7 @@ const itemsWithData: ComputedRef<(VirtualItem & { data: unknown })[]> = computed
   })),
 );
 
-defineExpose({ scrollToIndex, range });
+defineExpose({ scrollToIndex, range, containerRef });
 </script>
 
 <template>
@@ -77,7 +77,7 @@ defineExpose({ scrollToIndex, range });
     <div class="virtual-list__inner" :style="{ height: `${totalSize}px` }">
       <div
         v-for="row in itemsWithData"
-        :key="row.key"
+        :key="String(row.key)"
         class="virtual-list__row"
         :style="{
           height: `${rowHeight}px`,

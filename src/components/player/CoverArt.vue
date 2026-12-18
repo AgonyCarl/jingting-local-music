@@ -77,7 +77,7 @@ function onLoad(event: Event): void {
     :style="{
       width: `${size}px`,
       height: `${size}px`,
-      borderRadius: `${radius}px`,
+      borderRadius: `var(--cover-radius, ${radius}px)`,
       backgroundColor: bgColor,
     }"
   >

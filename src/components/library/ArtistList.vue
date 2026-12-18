@@ -30,11 +30,11 @@ const emit = defineEmits<{
 const libraryStore = useLibraryStore();
 const listRef = ref<InstanceType<typeof VirtualList> | null>(null);
 
-const total = computed(() => libraryStore.artistTotal.value);
+const total = computed(() => libraryStore.artistTotal);
 
 /** 当前窗口内已加载行里出现过的首字母（升序）。 */
 const letters = computed(() => {
-  const rows = libraryStore.artistWindow.rows.value;
+  const rows = libraryStore.artistWindow.rows;
   const set = new Set<string>();
   for (const row of rows) {
     if (row !== undefined) {
@@ -46,7 +46,7 @@ const letters = computed(() => {
 });
 
 function jumpToLetter(letter: string): void {
-  const rows = libraryStore.artistWindow.rows.value;
+  const rows = libraryStore.artistWindow.rows;
   const start = libraryStore.artistWindow.windowStart;
   for (let i = 0; i < rows.length; i += 1) {
     const row = rows[i];
@@ -80,7 +80,7 @@ function onContextMenu(artist: Artist, mouse: MouseEvent): void {
       :get-row="libraryStore.artistAt"
       @range-change="onRangeChange"
     >
-      <template #row="{ index, item }">
+      <template #row="{ item }">
         <ArtistCard
           v-if="item !== undefined"
           v-memo="[(item as Artist).id]"

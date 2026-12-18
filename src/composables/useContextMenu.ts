@@ -12,6 +12,28 @@ import type { ContextMenuItem } from '@/stores/ui';
 /** 菜单项动作回调。 */
 export type ContextMenuHandler = (key: string, item: ContextMenuItem) => void;
 
+/**
+ * 模块级「当前活动回调」。
+ *
+ * 右键菜单由全局唯一的 `ContextMenu.vue` 容器渲染，而动作回调由**打开菜单的
+ * 那个组件**注册（`useContextMenu().onTrigger`）。两者不在同一组件树分支上，
+ * 因此用模块级变量做桥接：后注册的回调覆盖先注册的，避免多次右键后回调叠加。
+ */
+let activeHandler: ContextMenuHandler | null = null;
+
+/**
+ * 分发右键菜单动作（由全局 `ContextMenu.vue` 容器在点击菜单项时调用）。
+ *
+ * @param item 被点击的菜单项
+ */
+export function dispatchContextMenuItem(item: ContextMenuItem): void {
+  const handler = activeHandler;
+  activeHandler = null;
+  if (handler !== null) {
+    handler(item.key, item);
+  }
+}
+
 /** `useContextMenu` 的返回值。 */
 export interface ContextMenuApi {
   /** 在鼠标位置打开菜单。 */
@@ -36,6 +58,8 @@ export function useContextMenu(handler?: ContextMenuHandler): ContextMenuApi {
   function open(event: MouseEvent, items: ContextMenuItem[]): void {
     event.preventDefault();
     event.stopPropagation();
+    // 打开时先清掉上一次的回调；随后调用方通常会再 onTrigger 注册本次回调
+    activeHandler = handlers.length > 0 ? handlers[handlers.length - 1] : null;
     uiStore.openContextMenu(event.clientX, event.clientY, items);
   }
 
@@ -45,13 +69,11 @@ export function useContextMenu(handler?: ContextMenuHandler): ContextMenuApi {
 
   function trigger(item: ContextMenuItem): void {
     close();
-    for (const fn of handlers) {
-      fn(item.key, item);
-    }
+    dispatchContextMenuItem(item);
   }
 
   function onTrigger(fn: ContextMenuHandler): void {
-    handlers.push(fn);
+    activeHandler = fn;
   }
 
   const onGlobalPointerDown = (event: PointerEvent): void => {

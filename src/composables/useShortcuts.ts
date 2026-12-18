@@ -80,6 +80,18 @@ function isEditable(target: EventTarget | null): boolean {
 }
 
 /**
+ * 判断事件是否发生在「列表键盘导航」作用域内（歌曲表格）。
+ *
+ * 表格自己用 ↑ / ↓ 移动焦点行，此时全局的「音量 ±5%」不应同时触发。
+ */
+function inListNavigation(target: EventTarget | null): boolean {
+  if (target === null || !(target instanceof HTMLElement)) {
+    return false;
+  }
+  return target.closest('[data-keynav="true"]') !== null;
+}
+
+/**
  * 注册全局快捷键。
  *
  * @param options 可选：`onNewPlaylist` 自定义「新建歌单」行为（默认走 store）
@@ -153,6 +165,7 @@ export function useShortcuts(options: { onNewPlaylist?: () => void } = {}): void
   const onKeyDown = (event: KeyboardEvent): void => {
     const ctrl = event.ctrlKey || event.metaKey;
     const editable = isEditable(event.target);
+    const listNav = inListNavigation(event.target);
     let action: ShortcutAction | null = null;
 
     switch (event.key) {
@@ -173,12 +186,12 @@ export function useShortcuts(options: { onNewPlaylist?: () => void } = {}): void
         }
         break;
       case 'ArrowUp':
-        if (!editable && !ctrl) {
+        if (!editable && !ctrl && !listNav) {
           action = 'volumeUp';
         }
         break;
       case 'ArrowDown':
-        if (!editable && !ctrl) {
+        if (!editable && !ctrl && !listNav) {
           action = 'volumeDown';
         }
         break;

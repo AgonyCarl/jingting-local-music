@@ -326,7 +326,7 @@ const showSkeleton = computed(
 </script>
 
 <template>
-  <div class="track-table" tabindex="0" role="grid" @keydown="onKeyDown">
+  <div class="track-table" tabindex="0" role="grid" data-keynav="true" @keydown="onKeyDown">
     <div
       class="track-table__head"
       :class="{ 'track-table__head--with-format': showFormat }"
