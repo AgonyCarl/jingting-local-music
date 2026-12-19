@@ -404,7 +404,11 @@ mod tests {
         // （`DspChain` 会把 `out` 整块推入输出缓冲，留旧值 = 重复样本 = 爆音）。
         let mut out = [9.0f32; 2];
         lim.tick_frame(&[0.5], &mut out);
-        assert_eq!(out, [0.0, 0.0], "缓冲长度不足时必须清零输出，不得保留陈旧值");
+        assert_eq!(
+            out,
+            [0.0, 0.0],
+            "缓冲长度不足时必须清零输出，不得保留陈旧值"
+        );
         assert_eq!(lim.gain(), 1.0);
     }
 
