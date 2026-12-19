@@ -356,10 +356,7 @@ mod tests {
             prev = g;
             min_gain = min_gain.min(g);
         }
-        assert!(
-            min_gain < 1.0,
-            "满幅正弦应触发限幅（最小增益 {min_gain}）"
-        );
+        assert!(min_gain < 1.0, "满幅正弦应触发限幅（最小增益 {min_gain}）");
     }
 
     #[test]
