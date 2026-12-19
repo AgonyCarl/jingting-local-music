@@ -195,6 +195,8 @@ struct Shared {
     underrun_total: AtomicU64,
     /// 当前连续 underrun 次数。
     underrun_streak: AtomicU32,
+    /// DSP 链累计丢弃的样本数（诊断用；回调线程只写，控制面只读）。
+    dsp_dropped: AtomicU64,
 }
 
 /// 原子 `f32` 读取。
@@ -234,6 +236,7 @@ impl Shared {
             drained: AtomicBool::new(false),
             underrun_total: AtomicU64::new(0),
             underrun_streak: AtomicU32::new(0),
+            dsp_dropped: AtomicU64::new(0),
         }
     }
 
@@ -581,6 +584,11 @@ impl PlaybackEngine {
     /// 累计 underrun 次数（诊断用）。
     pub fn underrun_count(&self) -> u64 {
         self.shared.underrun_total.load(Ordering::Relaxed)
+    }
+
+    /// DSP 链累计丢弃的样本数（诊断用，正常应恒为 0）。
+    pub fn dsp_dropped_samples(&self) -> u64 {
+        self.shared.dsp_dropped.load(Ordering::Relaxed)
     }
 
     /* ---------------- 播放控制 ---------------- */
@@ -1077,6 +1085,8 @@ impl PlaybackEngine {
                 if generation != current {
                     return;
                 }
+                // 解码线程已在发 Ready **之前**写过这两个原子量（避免 250ms 窗口
+                // 内回调用旧采样率）；这里再写一次是幂等的，只为兜底。
                 self.shared.src_rate.store(sample_rate, Ordering::Release);
                 self.shared
                     .src_channels
@@ -1198,6 +1208,64 @@ impl Drop for PlaybackEngine {
 
 /* ===================== 音频回调 ===================== */
 
+/// 计算「每输出 1 个设备帧，需要向 ring 索取多少**源**帧」。
+///
+/// 这是修复「变速」的核心：ring 里存的是**源采样率 / 源声道**的样本，
+/// 而 `out` 是 cpal 按**设备采样率**给的缓冲。修复前回调直接
+/// `want = out.len()`，等于每秒从 ring 抽走 `dev_rate` 帧源样本，
+/// 而源文件每秒只有 `src_rate` 帧内容，于是 44.1k 源在 48k 设备上
+/// 被 1.0884 倍速消费（音高不变、速度偏快）。换算后：
+///
+/// ```text
+/// 源帧数 = 设备帧数 × (src_rate / dev_rate) × tempo
+/// ```
+///
+/// - `tempo`：DSP 真正启用变速器时的播放倍率（倍速 = 源消耗更快）；
+/// - 任何非法输入（0 / NaN / 无穷）都兜底为 1.0，**绝不 panic**。
+#[inline]
+fn source_frames_per_device_frame(src_rate: u32, dev_rate: u32, tempo: f32) -> f64 {
+    if src_rate == 0 || dev_rate == 0 {
+        return 1.0;
+    }
+    let t = if tempo.is_finite() && tempo > 0.0 {
+        f64::from(tempo)
+    } else {
+        1.0
+    };
+    let ratio = (f64::from(src_rate) / f64::from(dev_rate)) * t;
+    if ratio.is_finite() && ratio > 0.0 {
+        ratio.clamp(1.0 / 64.0, 64.0)
+    } else {
+        1.0
+    }
+}
+
+/// 按小数累加器把「本次回调要输出多少设备帧」换算成「要向 ring 索取多少源帧」。
+///
+/// 直接 `floor(out_frames * ratio)` 会丢掉小数部分：512 帧回调 × 0.91875
+/// 每回调少 0.4 帧，一万次回调就少 4000 帧（听感上是持续掉帧）。
+/// 用累加器把小数欠账带到下一次回调，长期总量严格等于 `out_frames × ratio`。
+///
+/// - `max_frames`：单次索取上限（受预分配 scratch 限制），超限时丢弃欠账，
+///   避免异常参数把后续回调全部饿死；
+/// - 任何非有限 / 非正输入都兜底为 0，**绝不 panic**。
+#[inline]
+fn take_source_frames(debt: &mut f64, out_frames: usize, ratio: f64, max_frames: usize) -> usize {
+    *debt += out_frames as f64 * ratio;
+    let mut frames = if debt.is_finite() && *debt > 0.0 {
+        debt.floor() as usize
+    } else {
+        0
+    };
+    if frames > max_frames {
+        frames = max_frames;
+        *debt = 0.0;
+    } else {
+        *debt -= frames as f64;
+    }
+    frames
+}
+
 /// 构造音频回调闭包。
 ///
 /// **实时安全**：无锁、无 IO、无日志、无 panic、无堆分配（红线 2）。
@@ -1209,12 +1277,16 @@ fn build_sink(
     device_channels: u16,
 ) -> AudioSink {
     let out_ch = usize::from(device_channels.max(1));
+    let dev_rate = device_rate.max(1);
     let mut scratch: Vec<f32> = vec![0.0; MAX_FRAMES_PER_CALL * MAX_CHANNELS];
     let mut last_gen = shared.generation.load(Ordering::Acquire);
     let mut last_dsp_seq = u64::MAX;
     let mut last_fade_seq = shared.fade_seq.load(Ordering::Acquire);
     let mut last_src_rate = 0_u32;
     let mut last_loudness_bits = u32::MAX;
+    // 源帧索取量的小数累加器：保留每回调取整丢掉的小数部分，
+    // 否则 3000 次回调下来会累积出可闻的速率漂移。
+    let mut src_debt: f64 = 0.0;
 
     Box::new(move |out: &mut [f32]| {
         if out.is_empty() {
@@ -1233,21 +1305,31 @@ fn build_sink(
             last_src_rate = 0;
             last_dsp_seq = u64::MAX;
             last_loudness_bits = u32::MAX;
+            // 换源：累加器必须清零，否则会把上一首的小数欠账带进新曲目。
+            src_debt = 0.0;
         }
 
         // 2) DSP 参数变化（EQ / 变速 / 归一化）→ 零分配 reconfigure。
         let dseq = shared.dsp_seq.load(Ordering::Acquire);
         if dseq != last_dsp_seq {
             last_dsp_seq = dseq;
-            dsp.reconfigure(shared.dsp_config(device_rate, device_channels));
+            dsp.reconfigure(shared.dsp_config(dev_rate, device_channels));
         }
 
-        // 3) 源采样率变化 → 只调比率。
-        let src_rate = shared.src_rate.load(Ordering::Relaxed);
-        if src_rate != last_src_rate && src_rate > 0 {
+        // 3) 源采样率 / 源声道数变化 → 只调比率。
+        //    为 0 / 非法时兜底成设备参数，绝不让 DSP 拿到 0。
+        let raw_rate = shared.src_rate.load(Ordering::Relaxed);
+        let src_rate = if raw_rate > 0 { raw_rate } else { dev_rate };
+        if src_rate != last_src_rate {
             last_src_rate = src_rate;
             dsp.set_source_rate(src_rate);
         }
+        let raw_channels = shared.src_channels.load(Ordering::Relaxed);
+        let src_channels = u16::try_from(raw_channels)
+            .ok()
+            .filter(|c| *c > 0)
+            .unwrap_or(device_channels.max(1));
+        let src_ch = usize::from(src_channels);
 
         // 4) 曲目响度变化 → 只算静态增益。
         let lb = shared.loudness_bits.load(Ordering::Relaxed);
@@ -1272,9 +1354,20 @@ fn build_sink(
             return;
         }
 
-        // 7) 从 ring 取样本（不足则补零 = underrun）。
-        let want = out.len().min(scratch.len());
-        let got = consumer.pop_into(&mut scratch[..want]);
+        // 7) 按采样率 / 变速倍率换算「向 ring 索取多少**源**样本」。
+        let out_frames = (out.len() / out_ch).min(MAX_FRAMES_PER_CALL);
+        let ratio = source_frames_per_device_frame(src_rate, dev_rate, dsp.applied_tempo());
+        // 单次索取的源样本数不得超过预分配 scratch（容量固定，绝不扩容）。
+        let max_src_frames = (scratch.len() / src_ch).max(1);
+        let src_frames = take_source_frames(&mut src_debt, out_frames, ratio, max_src_frames);
+        let want = src_frames * src_ch;
+
+        // 8) 从 ring 取样本（不足则补零 = underrun）。
+        let got = if want > 0 {
+            consumer.pop_into(&mut scratch[..want])
+        } else {
+            0
+        };
         if got < want {
             for sample in scratch[got..want].iter_mut() {
                 *sample = 0.0;
@@ -1286,15 +1379,20 @@ fn build_sink(
             }
         } else {
             shared.underrun_streak.store(0, Ordering::Relaxed);
+            if want == 0 && shared.eof.load(Ordering::Acquire) && consumer.available() == 0 {
+                // 回调缓冲极小、这次一个源样本都不用取：ring 已空且到 EOF，
+                // 仍要标记 drained，否则曲目永远等不到「播完」。
+                shared.drained.store(true, Ordering::Release);
+            }
         }
 
-        // 8) DSP 处理 → 输出缓冲。
-        let src_channels = u16::try_from(shared.src_channels.load(Ordering::Relaxed))
-            .unwrap_or(device_channels)
-            .max(1);
+        // 9) DSP 处理 → 输出缓冲（内部按设备声道 / 设备采样率换算）。
         dsp.process(&scratch[..want], out, src_channels);
+        shared
+            .dsp_dropped
+            .store(dsp.dropped_samples(), Ordering::Relaxed);
 
-        // 9) 音量 / 静音（纯算术）。
+        // 10) 音量 / 静音（纯算术）。
         let volume = if shared.muted.load(Ordering::Relaxed) {
             0.0
         } else {
@@ -1306,7 +1404,7 @@ fn build_sink(
             }
         }
 
-        // 10) 交给设备的帧数（供 PositionEstimator 使用）。
+        // 11) 交给设备的帧数（供 PositionEstimator 使用）。
         let frames = (out.len() / out_ch) as u64;
         shared.frames_written.fetch_add(frames, Ordering::Release);
     })
@@ -1499,14 +1597,25 @@ fn decode_one(
         return Some((path.to_path_buf(), decoder));
     }
 
+    // 源采样率 / 声道数必须**先于** Ready 事件写入原子量：音频回调按
+    // 「源采样率」向 ring 换算索取量，若等 250ms ticker 处理到 Ready 才更新，
+    // 换曲瞬间回调会拿上一首的采样率跑最多 250ms（变速 / 音调异常）。
+    // 预读过程中解码器还可能修正属性（symphonia 以首个解码帧为准），因此这里重读。
+    let src_rate = decoder.props().sample_rate.max(1);
+    let src_channels = decoder.props().channels.max(1);
+    shared.src_rate.store(src_rate, Ordering::Release);
+    shared
+        .src_channels
+        .store(u32::from(src_channels), Ordering::Release);
+
     shared.eof.store(false, Ordering::Release);
     shared.drained.store(false, Ordering::Release);
     let _ = evt_tx.try_send(WorkerEvent::Ready {
         generation,
         duration_ms,
         landed_ms,
-        sample_rate: props.sample_rate.max(1),
-        channels: props.channels.max(1),
+        sample_rate: src_rate,
+        channels: src_channels,
     });
 
     if reached_eof {
@@ -1933,5 +2042,237 @@ mod tests {
         assert_eq!(load_track_loudness(&db, 1), None, "不存在的曲目返回 None");
         store_track_loudness(&db, 1, f32::NAN);
         assert_eq!(load_track_loudness(&db, 1), None, "非有限值不应回写");
+    }
+
+    /* ---------- 采样率换算（根因 1）与丢弃统计（根因 2）回归测试 ---------- */
+
+    /// 驱动一个「源信号常驻 ring、连续回调 N 次」的假 sink，
+    /// 返回（累计从 ring 消费的源样本数, 共享状态）。
+    fn drive_sink(
+        src_rate: u32,
+        src_channels: u32,
+        out_frames: usize,
+        callbacks: usize,
+    ) -> (usize, Arc<Shared>) {
+        let dev_rate = 48_000_u32;
+        // `max(1)`：源声道数为 0 时兜底，避免测试夹具自己除零。
+        let src_ch = (src_channels as usize).max(1);
+        let (mut producer, consumer) = ring::create(ring::capacity_for(2, dev_rate, 2));
+        let shared = Arc::new(Shared::new());
+        shared.active.store(true, Ordering::Release);
+        shared.src_rate.store(src_rate, Ordering::Release);
+        shared.src_channels.store(src_channels, Ordering::Release);
+
+        let mut sink = build_sink(consumer, chain(), Arc::clone(&shared), dev_rate, 2);
+        let fill = vec![0.1_f32; 65_536];
+        let mut out = vec![0.0_f32; out_frames * 2];
+        let mut pushed = 0usize;
+        for _ in 0..callbacks {
+            // 每次回调前把 ring 补满（模拟解码线程），保证不欠载。
+            let room = producer.available();
+            let n = (room.min(fill.len()) / src_ch) * src_ch;
+            if n > 0 {
+                pushed += producer.push_slice(&fill[..n]);
+            }
+            sink(&mut out);
+        }
+        (ring_consumed(&producer, pushed), shared)
+    }
+
+    /// 由「累计推入数」反推「累计被回调消费掉的样本数」。
+    ///
+    /// `RingProducer::available()` 是**空闲槽位**数，不是已填充数：
+    /// `已填充 = capacity - available`，而 `已消费 = 已推入 - 已填充`。
+    fn ring_consumed(producer: &RingProducer, pushed: usize) -> usize {
+        pushed
+            .saturating_add(producer.available())
+            .saturating_sub(producer.capacity())
+    }
+
+    #[test]
+    fn source_frames_per_device_frame_is_sanitized() {
+        assert!((source_frames_per_device_frame(44_100, 48_000, 1.0) - 0.918_75).abs() < 1e-9);
+        assert!((source_frames_per_device_frame(48_000, 48_000, 1.0) - 1.0).abs() < 1e-9);
+        // 变速：倍速时源消耗更快
+        assert!((source_frames_per_device_frame(48_000, 48_000, 2.0) - 2.0).abs() < 1e-9);
+        // 非法变速倍率兜底成 1.0（倍率，不是比率），绝不 panic
+        assert!((source_frames_per_device_frame(44_100, 48_000, f32::NAN) - 0.918_75).abs() < 1e-9);
+        assert!((source_frames_per_device_frame(44_100, 48_000, -2.0) - 0.918_75).abs() < 1e-9);
+        assert!((source_frames_per_device_frame(44_100, 48_000, 0.0) - 0.918_75).abs() < 1e-9);
+        // 非法采样率兜底成 1.0（既不除零也不 panic）
+        assert!((source_frames_per_device_frame(0, 48_000, 1.0) - 1.0).abs() < 1e-9);
+        assert!((source_frames_per_device_frame(44_100, 0, 1.0) - 1.0).abs() < 1e-9);
+        // 极端比率被钳制，不会让回调索取天文数字
+        assert!(source_frames_per_device_frame(4_000_000, 8_000, 2.0) <= 64.0);
+        assert!(source_frames_per_device_frame(8_000, 4_000_000, 2.0) >= 1.0 / 64.0);
+    }
+
+    #[test]
+    fn source_frame_accumulator_has_no_long_term_drift() {
+        let ratio = source_frames_per_device_frame(44_100, 48_000, 1.0);
+        let callbacks = 10_000usize;
+        let out_frames = 512usize;
+        let mut debt = 0.0_f64;
+        let mut total = 0usize;
+        for _ in 0..callbacks {
+            total += take_source_frames(&mut debt, out_frames, ratio, usize::MAX);
+        }
+        let expected = (callbacks as f64 * out_frames as f64 * ratio).floor() as usize;
+        assert!(
+            total.abs_diff(expected) <= 1,
+            "累加器长期总量应等于 out_frames × ratio：{total} vs {expected}"
+        );
+        // 逐回调直接取整会丢掉小数部分（512 × 0.91875 = 470.4 → 每回调少 0.4 帧）
+        let naive = (0..callbacks)
+            .map(|_| (out_frames as f64 * ratio).floor() as usize)
+            .sum::<usize>();
+        assert!(
+            naive + 1_000 < total,
+            "逐回调取整会累积掉帧（{naive}），累加器不应（{total}）"
+        );
+    }
+
+    #[test]
+    fn source_frame_accumulator_respects_cap_and_bad_input() {
+        let mut debt = 0.0_f64;
+        // 上限截断：欠账被丢弃，不会把后续回调饿死
+        assert_eq!(take_source_frames(&mut debt, 4_096, 4.0, 1_024), 1_024);
+        assert!(debt.abs() < 1e-9, "超限时应清零欠账");
+        // 非有限输入兜底为 0
+        let mut bad = f64::NAN;
+        assert_eq!(take_source_frames(&mut bad, 480, f64::NAN, 1_024), 0);
+        let mut neg = -5.0_f64;
+        assert_eq!(take_source_frames(&mut neg, 0, 1.0, 1_024), 0);
+    }
+
+    #[test]
+    fn sink_consumes_source_at_source_rate_not_device_rate() {
+        // 44.1kHz 源 → 48kHz 设备：这是用户报告「变速」的现场。
+        let src_rate = 44_100_u32;
+        let out_frames = 480usize;
+        let callbacks = 3_000usize;
+        let (consumed, shared) = drive_sink(src_rate, 2, out_frames, callbacks);
+
+        let src_seconds = consumed as f64 / 2.0 / f64::from(src_rate);
+        let dev_seconds = (callbacks * out_frames) as f64 / 48_000.0;
+        let ratio = src_seconds / dev_seconds;
+        assert!(
+            (ratio - 1.0).abs() < 0.005,
+            "44.1k 源在 48k 设备上必须按源速率消费（实测比例 {ratio}，修复前为 1.0884）"
+        );
+        assert_eq!(
+            shared.underrun_total.load(Ordering::Acquire),
+            0,
+            "ring 充足时不应欠载"
+        );
+        assert_eq!(
+            shared.dsp_dropped.load(Ordering::Acquire),
+            0,
+            "不应丢弃任何样本"
+        );
+    }
+
+    #[test]
+    fn sink_is_passthrough_when_source_matches_device_rate() {
+        let out_frames = 480usize;
+        let callbacks = 2_000usize;
+        let (consumed, shared) = drive_sink(48_000, 2, out_frames, callbacks);
+
+        let src_frames = consumed / 2;
+        let ratio = src_frames as f64 / (callbacks * out_frames) as f64;
+        assert!(
+            (ratio - 1.0).abs() < 0.005,
+            "同采样率应 1:1 直通（实测 {ratio}）"
+        );
+        assert_eq!(shared.dsp_dropped.load(Ordering::Acquire), 0);
+        assert_eq!(shared.underrun_total.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn sink_never_drops_samples_under_sustained_playback() {
+        // 根因 2：修复前约 1800 次回调后 outbox 被撑满并持续丢帧。
+        let (_, shared) = drive_sink(44_100, 2, 480, 6_000);
+        assert_eq!(
+            shared.dsp_dropped.load(Ordering::Acquire),
+            0,
+            "连续 6000 次回调后不应丢弃任何样本"
+        );
+        assert_eq!(
+            shared.underrun_total.load(Ordering::Acquire),
+            0,
+            "连续 6000 次回调后不应欠载"
+        );
+    }
+
+    #[test]
+    fn generation_change_resets_rate_accumulator() {
+        let dev_rate = 48_000_u32;
+        let out_frames = 512usize;
+        let (mut producer, consumer) = ring::create(ring::capacity_for(2, dev_rate, 2));
+        let shared = Arc::new(Shared::new());
+        shared.active.store(true, Ordering::Release);
+        shared.src_rate.store(44_100, Ordering::Release);
+        shared.src_channels.store(2, Ordering::Release);
+
+        let mut sink = build_sink(consumer, chain(), Arc::clone(&shared), dev_rate, 2);
+        let fill = vec![0.1_f32; 65_536];
+        let mut out = vec![0.0_f32; out_frames * 2];
+
+        // 旧曲目（44.1k）先跑一段，把小数欠账「养」出来。
+        for _ in 0..500 {
+            let room = producer.available();
+            let n = (room.min(fill.len()) / 2) * 2;
+            if n > 0 {
+                producer.push_slice(&fill[..n]);
+            }
+            sink(&mut out);
+        }
+
+        // 换源：generation 自增 + 新曲目 48k。
+        shared.generation.fetch_add(1, Ordering::AcqRel);
+        shared.src_rate.store(48_000, Ordering::Release);
+        // 第一次回调会 discard_all + reset_state，跑完再开始计量。
+        sink(&mut out);
+
+        let callbacks = 2_000usize;
+        let mut pushed = 0usize;
+        for _ in 0..callbacks {
+            let room = producer.available();
+            let n = (room.min(fill.len()) / 2) * 2;
+            if n > 0 {
+                pushed += producer.push_slice(&fill[..n]);
+            }
+            sink(&mut out);
+        }
+        let consumed = ring_consumed(&producer, pushed);
+        let ratio = (consumed / 2) as f64 / (callbacks * out_frames) as f64;
+        assert!(
+            (ratio - 1.0).abs() < 0.005,
+            "换曲后不应残留旧速率欠账（实测 {ratio}）"
+        );
+    }
+
+    #[test]
+    fn sink_falls_back_when_source_rate_is_zero() {
+        let (_, shared) = drive_sink(0, 2, 480, 200);
+        // 采样率为 0 时兜底成设备采样率：既不 panic，也不欠载。
+        assert_eq!(shared.underrun_total.load(Ordering::Acquire), 0);
+        assert_eq!(shared.dsp_dropped.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn sink_handles_mono_source_at_source_rate() {
+        let out_frames = 480usize;
+        let callbacks = 1_000usize;
+        let (consumed, shared) = drive_sink(44_100, 1, out_frames, callbacks);
+
+        let src_seconds = consumed as f64 / f64::from(44_100_u32);
+        let dev_seconds = (callbacks * out_frames) as f64 / 48_000.0;
+        let ratio = src_seconds / dev_seconds;
+        assert!(
+            (ratio - 1.0).abs() < 0.005,
+            "单声道源同样要按源采样率换算（实测 {ratio}）"
+        );
+        assert_eq!(shared.dsp_dropped.load(Ordering::Acquire), 0);
     }
 }

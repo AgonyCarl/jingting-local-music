@@ -31,6 +31,8 @@ pub struct Resampler {
     pending: Vec<f32>,
     pending_pos: usize,
     block: Vec<f32>,
+    /// 累计因缓冲容量不足而丢弃的样本数（诊断用，只增不减）。
+    dropped: u64,
 }
 
 impl std::fmt::Debug for Resampler {
@@ -40,6 +42,7 @@ impl std::fmt::Debug for Resampler {
             .field("in_rate", &self.in_rate)
             .field("out_rate", &self.out_rate)
             .field("buffered", &(self.pending.len() - self.pending_pos))
+            .field("dropped", &self.dropped)
             .finish()
     }
 }
@@ -71,7 +74,15 @@ impl Resampler {
             pending: Vec::with_capacity(PENDING_CAPACITY),
             pending_pos: 0,
             block: vec![0.0; block_len],
+            dropped: 0,
         })
+    }
+
+    /// 累计因缓冲容量不足而丢弃的样本数（诊断用）。
+    ///
+    /// 正常运行时恒为 0；非 0 说明输出缓冲留的余量不够（放大倍数超预期）。
+    pub fn dropped_samples(&self) -> u64 {
+        self.dropped
     }
 
     /// 当前输入采样率。
@@ -118,7 +129,8 @@ impl Resampler {
     /// 把 `input`（设备声道、源采样率）重采样后追加到 `output`（设备采样率）。
     ///
     /// `output` 必须是预分配好的 `Vec`，本方法只会 `extend_from_slice`，
-    /// 容量不足时丢弃超出部分（安全阀，避免回调内分配）。
+    /// 容量不足时丢弃超出部分并计入 [`Resampler::dropped_samples`]
+    /// （安全阀，避免回调内分配）。
     pub fn process(&mut self, input: &[f32], output: &mut Vec<f32>) {
         if input.is_empty() {
             return;
@@ -126,9 +138,11 @@ impl Resampler {
         let room = self.pending.capacity().saturating_sub(self.pending.len());
         let take = input.len().min(room);
         if take == 0 {
+            self.dropped = self.dropped.saturating_add(input.len() as u64);
             return;
         }
-        self.pending.extend_from_slice(&input[..take]);
+        append_bounded(&mut self.pending, &input[..take]);
+        self.dropped = self.dropped.saturating_add((input.len() - take) as u64);
 
         loop {
             let need_frames = self.inner.input_frames_next();
@@ -167,7 +181,8 @@ impl Resampler {
 
             self.pending_pos += need;
             let written = (written_frames * self.channels).min(out_len);
-            append_bounded(output, &self.block[..written]);
+            let lost = append_counted(output, &self.block[..written]);
+            self.dropped = self.dropped.saturating_add(lost as u64);
         }
 
         if self.pending_pos > 0 {
@@ -177,13 +192,19 @@ impl Resampler {
     }
 }
 
-/// 在不触发分配的前提下追加样本，超出容量部分丢弃。
-pub(crate) fn append_bounded(dst: &mut Vec<f32>, src: &[f32]) {
+/// 在不触发分配的前提下追加样本，返回被丢弃的样本数。
+pub(crate) fn append_counted(dst: &mut Vec<f32>, src: &[f32]) -> usize {
     let room = dst.capacity().saturating_sub(dst.len());
     let take = src.len().min(room);
     if take > 0 {
         dst.extend_from_slice(&src[..take]);
     }
+    src.len() - take
+}
+
+/// 在不触发分配的前提下追加样本，超出容量部分丢弃。
+pub(crate) fn append_bounded(dst: &mut Vec<f32>, src: &[f32]) {
+    let _ = append_counted(dst, src);
 }
 
 #[cfg(test)]
@@ -270,6 +291,40 @@ mod tests {
         append_bounded(&mut v, &[1.0; 10]);
         assert_eq!(v.len(), 4);
         assert_eq!(v.capacity(), 4);
+    }
+
+    #[test]
+    fn append_counted_reports_discarded_tail() {
+        let mut v: Vec<f32> = Vec::with_capacity(4);
+        assert_eq!(append_counted(&mut v, &[1.0; 10]), 6);
+        assert_eq!(v.len(), 4);
+        assert_eq!(v.capacity(), 4);
+        assert_eq!(append_counted(&mut v, &[2.0; 3]), 3, "满了之后全部丢弃");
+    }
+
+    #[test]
+    fn dropped_stays_zero_when_output_has_room() {
+        let mut r = Resampler::new(48_000, 2).unwrap();
+        r.set_input_rate(44_100);
+        let input = tone(440.0, 44_100, 44_100, 2);
+        let mut out: Vec<f32> = Vec::with_capacity(262_144);
+        r.process(&input, &mut out);
+        assert!(!out.is_empty());
+        assert_eq!(r.dropped_samples(), 0, "容量充足时不应丢弃任何样本");
+    }
+
+    #[test]
+    fn dropped_is_counted_when_output_is_too_small() {
+        let mut r = Resampler::new(48_000, 2).unwrap();
+        r.set_input_rate(44_100);
+        let input = tone(440.0, 44_100, 44_100, 2);
+        let mut out: Vec<f32> = Vec::with_capacity(1024);
+        r.process(&input, &mut out);
+        assert!(out.len() <= 1024);
+        assert!(
+            r.dropped_samples() > 0,
+            "输出缓冲过小时应统计被丢弃的样本数"
+        );
     }
 
     #[test]
