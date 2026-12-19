@@ -29,7 +29,8 @@
 //! ## 实时安全保证
 //!
 //! 所有内部缓冲在 [`DspChain::new`] 时一次性分配；`process` 只做
-//! `clear` + `extend_from_slice`（容量足够时零分配），越界部分由安全阀丢弃。
+//! `clear` / `extend_from_slice` / `drain`（容量不变时零分配），
+//! 越界部分由安全阀丢弃并计入 [`DspChain::dropped_samples`]。
 //! 整个 `process` 路径无锁、无 IO、无日志、无 panic。
 
 pub mod biquad;
@@ -46,7 +47,7 @@ pub use loudness::{measure_lufs, LoudnessGain, DEFAULT_TARGET_LUFS};
 pub use resampler::Resampler;
 pub use stretcher::{TimeStretcher, WsolaStretcher};
 
-use resampler::append_bounded;
+use resampler::append_counted;
 
 /// 单次回调允许的最大帧数（设备帧）。cpal 实际值通常在 128 ~ 4096。
 pub const MAX_FRAMES_PER_CALL: usize = 8192;
@@ -56,6 +57,15 @@ pub const MAX_CHANNELS: usize = 8;
 
 /// 单级缓冲容量（样本数）。
 const STAGE_CAP: usize = MAX_FRAMES_PER_CALL * MAX_CHANNELS;
+
+/// 重采样 / 变速阶段的缓冲容量（样本数）。
+///
+/// 重采样会把输入放大 `out_rate / in_rate` 倍（44.1k → 48k 约 1.088 倍，
+/// 8k → 48k 为 6 倍），变速器在 0.5 倍速下也会把输出放大 2 倍。
+/// 若沿用 [`STAGE_CAP`]，放大后的尾部样本会被安全阀静默丢弃，
+/// 因此这里预留 4 倍余量；仍然放不下的部分会被丢弃，但会计入
+/// [`DspChain::dropped_samples`]，便于诊断而不是「无声无息地少一段」。
+const STAGE_OUT_CAP: usize = STAGE_CAP * 4;
 
 /// 输出积压缓冲容量（样本数）。
 const OUTBOX_CAP: usize = MAX_FRAMES_PER_CALL * MAX_CHANNELS * 2;
@@ -128,6 +138,8 @@ pub struct DspChain {
     outbox: Vec<f32>,
     outbox_pos: usize,
     last_frames_out: usize,
+    /// 累计被安全阀丢弃的样本数（诊断用，只增不减，不随 `reset_state` 清零）。
+    dropped_samples: u64,
 }
 
 impl std::fmt::Debug for DspChain {
@@ -139,6 +151,7 @@ impl std::fmt::Debug for DspChain {
             .field("tempo", &self.tempo)
             .field("fade", &self.fade)
             .field("last_frames_out", &self.last_frames_out)
+            .field("dropped_samples", &self.dropped_samples)
             .finish()
     }
 }
@@ -186,12 +199,13 @@ impl DspChain {
             tempo: sanitize_tempo(cfg.tempo),
             stretcher_active: false,
             mixed: Vec::with_capacity(STAGE_CAP),
-            resampled: Vec::with_capacity(STAGE_CAP),
-            stretched: Vec::with_capacity(STAGE_CAP),
+            resampled: Vec::with_capacity(STAGE_OUT_CAP),
+            stretched: Vec::with_capacity(STAGE_OUT_CAP),
             scratch: vec![0.0; scratch_len],
             outbox: Vec::with_capacity(OUTBOX_CAP),
             outbox_pos: 0,
             last_frames_out: 0,
+            dropped_samples: 0,
         }
     }
 
@@ -273,11 +287,47 @@ impl DspChain {
         self.last_frames_out
     }
 
+    /// 累计被安全阀丢弃的样本数（诊断用）。
+    ///
+    /// 正常运行时恒为 0；一旦非 0，说明某一级的预分配缓冲不够大
+    /// （重采样 / 变速放大倍数超预期，或输出积压缓冲被撑满）。
+    pub fn dropped_samples(&self) -> u64 {
+        self.dropped_samples
+    }
+
+    /// 输出积压缓冲里**尚未被消费**的样本数（诊断 / 测试用）。
+    ///
+    /// 修复前该值会单调增长到容量上限后开始静默丢样本；
+    /// 修复后必须始终远小于 [`OUTBOX_CAP`]。
+    pub fn outbox_backlog(&self) -> usize {
+        self.outbox.len().saturating_sub(self.outbox_pos)
+    }
+
+    /// 实际生效的变速倍率。
+    ///
+    /// 变速器构造失败时变速不生效，恒返回 1.0——引擎据此决定向 ring
+    /// 索取多少源样本，避免「DSP 没变速、索取量却按变速倍率放大」造成音调异常。
+    pub fn applied_tempo(&self) -> f32 {
+        if self.stretcher.is_some() {
+            self.tempo
+        } else {
+            1.0
+        }
+    }
+
+    /// 记录一次安全阀丢弃（饱和加法，绝不溢出 panic）。
+    #[inline]
+    fn record_drop(&mut self, lost: u64) {
+        if lost > 0 {
+            self.dropped_samples = self.dropped_samples.saturating_add(lost);
+        }
+    }
+
     /// 处理一段样本。
     ///
     /// - `input`：源采样率 / 源声道（`channels`）的交织样本，长度任意；
-    /// - `output`：设备采样率 / 设备声道的交织缓冲，**由调用方预填静音**，
-    ///   本方法只写入能填满的部分，其余保持静音（underrun 时即为静音）。
+    /// - `output`：设备采样率 / 设备声道的交织缓冲。本方法会填满能填的部分，
+    ///   其余**自动补静音**（underrun 时即为静音），调用方无需预填。
     pub fn process(&mut self, input: &[f32], output: &mut [f32], channels: u16) {
         self.last_frames_out = 0;
         if output.is_empty() {
@@ -290,11 +340,20 @@ impl DspChain {
         mix_channels(input, usize::from(channels.max(1)), out_ch, &mut self.mixed);
 
         // 2) 重采样 → 设备采样率
+        //
+        // 注意：`record_drop` 需要独占 `&mut self`，而 `match` 分支里 `r` /
+        // `s` 还持有对 `self.resampler` 的可变借用，因此先把丢弃数算进局部变量，
+        // 等借用结束后再统一记账（E0502）。
         self.resampled.clear();
-        match self.resampler.as_mut() {
-            Some(r) if r.is_active() => r.process(&self.mixed, &mut self.resampled),
-            _ => append_bounded(&mut self.resampled, &self.mixed),
-        }
+        let resample_lost: u64 = match self.resampler.as_mut() {
+            Some(r) if r.is_active() => {
+                let before = r.dropped_samples();
+                r.process(&self.mixed, &mut self.resampled);
+                r.dropped_samples().saturating_sub(before)
+            }
+            _ => append_counted(&mut self.resampled, &self.mixed) as u64,
+        };
+        self.record_drop(resample_lost);
 
         // 3) 均衡器（固定工作在设备采样率 / 设备声道）
         if self.eq.is_enabled() {
@@ -304,6 +363,7 @@ impl DspChain {
         // 4) 变速不变调
         self.stretched.clear();
         let want_stretch = (self.tempo - 1.0).abs() > 1e-3 && self.stretcher.is_some();
+        let mut stretch_lost: u64 = 0;
         if want_stretch {
             if let Some(s) = self.stretcher.as_mut() {
                 s.set_tempo(self.tempo);
@@ -314,7 +374,7 @@ impl DspChain {
                     if n == 0 {
                         break;
                     }
-                    append_bounded(&mut self.stretched, &self.scratch[..n]);
+                    stretch_lost += append_counted(&mut self.stretched, &self.scratch[..n]) as u64;
                     guard += 1;
                     if guard >= MAX_PULL_ITERATIONS {
                         break;
@@ -327,17 +387,31 @@ impl DspChain {
                     s.reset();
                 }
             }
-            append_bounded(&mut self.stretched, &self.resampled);
+            stretch_lost = append_counted(&mut self.stretched, &self.resampled) as u64;
         }
         self.stretcher_active = want_stretch;
+        self.record_drop(stretch_lost);
 
-        // 5) 响度增益 → 限幅 → 淡入淡出，写入输出积压缓冲
-        let gain = self.gain.linear_gain();
+        // 5) 响度增益 → 限幅 → 淡入淡出，写入输出积压缓冲。
+        //
+        // **必须先回收已消费前缀**：修复前 `room` 按 `capacity - outbox.len()` 计算，
+        // 而 `outbox_pos` 之前的数据其实已经交给设备了却没被回收，`outbox.len()`
+        // 会单调增长到容量上限后让 `room` 归零，重采样产出的样本被整块静默丢弃
+        // （表现为周期性卡顿 / 断音）。`drain` 只移动尾部数据、容量不变，零分配。
+        if self.outbox_pos >= self.outbox.len() {
+            self.outbox.clear();
+        } else if self.outbox_pos > 0 {
+            self.outbox.drain(..self.outbox_pos);
+        }
+        self.outbox_pos = 0;
+
         let room = self.outbox.capacity().saturating_sub(self.outbox.len());
         let take = self.stretched.len().min(room);
+        self.record_drop((self.stretched.len() - take) as u64);
         // 先把 `stretched` 整块移出（`mem::take` 不分配），这样循环体里
         // `advance_fade` / `limiter.tick` 可以安全地独占 `&mut self`（E0502）。
         // 循环结束后把原 `Vec` 放回去，容量保持不变（零分配）。
+        let gain = self.gain.linear_gain();
         let stretched = std::mem::take(&mut self.stretched);
         for sample in stretched.iter().take(take) {
             let v = self.limiter.tick(*sample * gain);
@@ -346,17 +420,15 @@ impl DspChain {
         }
         self.stretched = stretched;
 
-        // 6) 排空积压缓冲到输出
+        // 6) 排空积压缓冲到输出（`outbox_pos` 在第 5 步已归零）。
         let available = self.outbox.len() - self.outbox_pos;
         let n = available.min(output.len());
         if n > 0 {
             output[..n].copy_from_slice(&self.outbox[self.outbox_pos..self.outbox_pos + n]);
             self.outbox_pos += n;
         }
-        if self.outbox_pos >= self.outbox.len() {
-            self.outbox.clear();
-            self.outbox_pos = 0;
-        }
+        // 没填满的尾部补静音：调用方（cpal）给的缓冲内容不保证是 0。
+        output[n..].fill(0.0);
         self.last_frames_out = n / out_ch;
     }
 
@@ -672,5 +744,115 @@ mod tests {
         }
         assert_eq!(c.mixed.capacity(), cap_mixed);
         assert_eq!(c.outbox.capacity(), cap_out);
+    }
+
+    /* ---------- 输出积压缓冲回收（根因 2）与丢弃统计回归测试 ---------- */
+
+    /// 按「源采样率 → 设备采样率」换算每次要喂多少源帧（与引擎回调同一套算术）。
+    fn drive_resampling_chain(
+        src_rate: u32,
+        out_frames: usize,
+        callbacks: usize,
+    ) -> (DspChain, usize) {
+        let mut c = chain();
+        c.set_source_rate(src_rate);
+        let out_ch = 2usize;
+        let mut out = vec![0.0f32; out_frames * out_ch];
+        let mut debt = 0.0f64;
+        let mut produced_frames = 0usize;
+        let ratio = f64::from(src_rate) / 48_000.0;
+        for _ in 0..callbacks {
+            debt += out_frames as f64 * ratio;
+            let src_frames = debt.floor() as usize;
+            debt -= src_frames as f64;
+            let input = vec![0.1f32; src_frames * out_ch];
+            c.process(&input, &mut out, 2);
+            produced_frames += c.last_frames_out();
+        }
+        (c, produced_frames)
+    }
+
+    #[test]
+    fn outbox_backlog_stays_bounded_without_drops() {
+        // 修复前：outbox.len() 单调增长到 OUTBOX_CAP 后开始静默丢样本。
+        let (c, produced) = drive_resampling_chain(44_100, 480, 6_000);
+        assert!(
+            c.outbox_backlog() < OUTBOX_CAP / 8,
+            "未消费积压必须有界，实测 {}（容量 {OUTBOX_CAP}）",
+            c.outbox_backlog()
+        );
+        assert_eq!(
+            c.dropped_samples(),
+            0,
+            "连续 6000 次回调不应丢弃任何样本"
+        );
+        assert!(
+            produced > 0,
+            "整条链必须持续产出设备帧（实测 {produced}）"
+        );
+    }
+
+    #[test]
+    fn same_rate_chain_produces_one_frame_per_source_frame() {
+        let (c, produced) = drive_resampling_chain(48_000, 480, 2_000);
+        // 2000 次 × 480 帧 = 960000 帧；同采样率应 1:1
+        assert!(
+            produced.abs_diff(2_000 * 480) <= 2_048,
+            "同采样率应近似 1:1 直通，实测 {produced}"
+        );
+        assert_eq!(c.dropped_samples(), 0);
+        assert!(c.outbox_backlog() < OUTBOX_CAP / 8);
+    }
+
+    #[test]
+    fn dropped_is_counted_when_outbox_is_saturated() {
+        // 人为把 outbox 压到几乎满：产出的样本放不下时必须被计数，而不是静默消失。
+        let mut c = chain();
+        c.outbox.resize(OUTBOX_CAP - 16, 0.0);
+        let input = vec![0.1f32; 4_096];
+        let mut out = vec![0.0f32; 4_096];
+        c.process(&input, &mut out, 2);
+        assert!(
+            c.dropped_samples() > 0,
+            "积压缓冲满时必须统计丢弃的样本数"
+        );
+        assert!(c.outbox_backlog() <= OUTBOX_CAP);
+    }
+
+    #[test]
+    fn process_zero_fills_unwritten_tail() {
+        let mut c = chain();
+        // 输入为空 → 一个样本都写不出来，输出必须整块是静音（不依赖调用方预填）。
+        let mut out = vec![0.75f32; 512];
+        c.process(&[], &mut out, 2);
+        assert_eq!(c.last_frames_out(), 0);
+        assert!(
+            out.iter().all(|v| *v == 0.0),
+            "未写满的尾部必须补静音"
+        );
+    }
+
+    #[test]
+    fn dropped_stays_zero_for_normal_passthrough() {
+        let mut c = chain();
+        let input = tone(440.0, 48_000, 1_024, 2);
+        for _ in 0..256 {
+            let mut out = vec![0.0f32; 1_024];
+            c.process(&input, &mut out, 2);
+        }
+        assert_eq!(c.dropped_samples(), 0, "正常直通不应丢弃样本");
+        assert!(c.outbox_backlog() < OUTBOX_CAP / 8);
+    }
+
+    #[test]
+    fn applied_tempo_falls_back_to_one_without_stretcher() {
+        let mut c = chain();
+        c.reconfigure(DspConfig {
+            tempo: 2.0,
+            ..DspConfig::default()
+        });
+        // 变速器构造成功时 applied_tempo 跟随配置；失败时恒为 1.0。
+        let expected = if c.stretcher.is_some() { 2.0 } else { 1.0 };
+        assert!((c.applied_tempo() - expected).abs() < 1e-6);
     }
 }
