@@ -195,14 +195,35 @@ impl DspChain {
         gain.enabled = cfg.normalize;
         gain.target_lufs = cfg.target_lufs;
 
+        let limiter = Limiter::new(0.99, 60.0, out_rate, out_channels);
+        let limit_in = vec![0.0; usize::from(out_channels)];
+        let limit_out = vec![0.0; usize::from(out_channels)];
+        // 限幅器按帧工作，`limit_in` / `limit_out` 的长度必须恰好等于
+        // `limiter.channels()`。一旦不相等，`tick_frame` 会走早退分支
+        // （把 `out` 清零），整条链会**静默**变成一段段静音而不是报错。
+        // 生产路径恒满足该不变量，这里用 `debug_assert!` 把它钉住，
+        // 免得将来有人改 `out_channels` 或 `Limiter::new` 的 `channels` 参数时
+        // 出现「无人察觉的爆音 / 静音」。`debug_assert!` 在 release 构建中
+        // 被编译掉，且 `new` 只在引擎构造期调用，不在音频回调里。
+        debug_assert_eq!(
+            limit_in.len(),
+            limiter.channels(),
+            "限幅器输入帧缓冲长度必须等于限幅器声道数"
+        );
+        debug_assert_eq!(
+            limit_out.len(),
+            limiter.channels(),
+            "限幅器输出帧缓冲长度必须等于限幅器声道数"
+        );
+
         Self {
             eq,
             resampler,
             stretcher,
             gain,
-            limiter: Limiter::new(0.99, 60.0, out_rate, out_channels),
-            limit_in: vec![0.0; usize::from(out_channels)],
-            limit_out: vec![0.0; usize::from(out_channels)],
+            limiter,
+            limit_in,
+            limit_out,
             fade: 0.0,
             fade_target: 0.0,
             fade_step: 0.0,
@@ -432,6 +453,11 @@ impl DspChain {
         let gain = self.gain.linear_gain();
         let stretched = std::mem::take(&mut self.stretched);
         let mut limit_out = std::mem::take(&mut self.limit_out);
+        // 注意：下面这段循环会把 `limit_out` **全部**元素推入 `outbox`，
+        // 因此它必须恰好是一帧宽（= `limiter.channels()` = `out_ch`）。
+        // 该不变量由 `DspChain::new` 里的 `debug_assert_eq!` 钉住；
+        // 这里**故意不再断言**——`process` 跑在实时音频回调里，
+        // 而回调内禁止 panic（架构红线），所以只在构造期拦。
         for f in 0..frames {
             let base = f * out_ch;
             // 1) 响度静态增益 → 限幅器输入帧缓冲（预分配，长度 = 设备声道数）
@@ -903,6 +929,10 @@ mod tests {
     fn limiter_keeps_full_scale_signal_below_threshold() {
         // 满幅信号（峰值恰为 1.0）：输出不得超过阈值 0.99，
         // 且必须**贴近 1.0**——旧实现会把它钉死在 0.95。
+        //
+        // 下界取 0.98 而不是 0.95：若阈值被调回 0.95，输出峰值就是 0.95，
+        // 0.95 的断言会退化成恒真；0.98 能真正区分「阈值是 0.99」与「阈值是 0.95」。
+        // （输出峰值 ≈ 0.99，余量 0.01，来自 `gain ≥ target ≥ 0.99 / 1.0`。）
         let mut c = chain();
         let input = tone(440.0, 48_000, 4_096, 2);
         let mut out = vec![0.0f32; input.len()];
@@ -913,7 +943,7 @@ mod tests {
             "输出峰值不得超过阈值 0.99，实测 {peak}"
         );
         assert!(
-            peak > 0.95,
+            peak > 0.98,
             "满幅信号应贴近 1.0（未被压到旧阈值 0.95），实测 {peak}"
         );
     }
@@ -923,6 +953,9 @@ mod tests {
         // 旧缺陷 2 的直接回归：逐样本 + 跨声道共享 env 时，
         // L=1.2 / R=0.3 会让 R 被 L 的峰值拖到 0.2376（比值被破坏）。
         // 新实现整帧同一增益，同一帧内 L/R 输出比必须等于输入比 1.2 / 0.3。
+        //
+        // 容差取**相对误差 1e-5**：旧实现的偏差实测 0.00104，原先 1e-3 的
+        // 绝对容差只剩 4% 余量，等于没测；1e-5 对应 f32 舍入（~5e-7）仍有 20 倍余量。
         let mut c = chain();
         let frames = 512usize;
         let mut input = Vec::with_capacity(frames * 2);
@@ -934,6 +967,7 @@ mod tests {
         c.process(&input, &mut out, 2);
         // 前瞻延迟 LOOKAHEAD_FRAMES 帧 + 1ms 淡入，跳过过渡段再断言。
         let skip = limiter::LOOKAHEAD_FRAMES + 64;
+        let expected = 1.2 / 0.3;
         for f in skip..frames {
             let l_out = out[f * 2];
             let r_out = out[f * 2 + 1];
@@ -942,59 +976,90 @@ mod tests {
                 "第 {f} 帧 R 声道不应被 L 的峰值压成 0（实测 {r_out}）"
             );
             let ratio = l_out / r_out;
+            let rel_err = (ratio - expected).abs() / expected;
             assert!(
-                (ratio - 1.2 / 0.3).abs() < 1e-3,
-                "同一帧内 L/R 输出比必须等于输入比 1.2/0.3，第 {f} 帧实测 {ratio}"
+                rel_err < 1e-5,
+                "同一帧内 L/R 输出比必须等于输入比 1.2/0.3，第 {f} 帧实测 {ratio}（相对误差 {rel_err}）"
             );
         }
     }
 
+    /// 稀疏巨幅脉冲：峰值窗口长度必须是 `LOOKAHEAD_FRAMES + 1`。
+    ///
+    /// 替代原先那个数学恒真的 `limiter_gain_changes_gradually`
+    /// （相邻两帧增益变化 ≤ RAMP：下降分支由构造保证；恢复分支在生产配置
+    /// release=60ms @48k 下最大升幅 0.00034716 << RAMP 0.03125，余量 90 倍，
+    /// 旧实现同样能通过，完全没有区分力）。
+    ///
+    /// 机制：峰值走出延迟线那一刻（第 32 次调用）如果窗口只有 32 帧，
+    /// 该峰值刚好滑出窗口 → `target` 变回 1.0 → 走释放分支 → 增益回升一步，
+    /// 而这一步回升恰好作用在正要输出的那一帧上。
+    /// 实测 `peaks = 32` 输出峰值 0.99312772 > 0.99，`peaks = 33` 为 0.99000001。
     #[test]
-    fn limiter_gain_changes_gradually() {
-        // 增益必须连续：相邻两帧增益变化不超过 RAMP（无瞬时跳变）。
-        let mut lim = Limiter::new(0.99, 60.0, 48_000, 2);
-        let mut frame = [0.0f32; 2];
-        let mut out = [0.0f32; 2];
-        let mut prev = lim.gain();
-        let mut min_gain = f32::MAX;
-        for i in 0..4_096 {
-            let t = i as f64 / 48_000.0;
-            let v = (2.0 * std::f64::consts::PI * 440.0 * t).sin() as f32;
-            frame[0] = v;
-            frame[1] = v;
-            lim.tick_frame(&frame, &mut out);
-            let g = lim.gain();
-            let delta = (g - prev).abs();
-            assert!(
-                delta <= limiter::RAMP + 1e-5,
-                "第 {i} 帧增益跳变 {delta} 超过 RAMP {}",
-                limiter::RAMP
-            );
-            prev = g;
-            min_gain = min_gain.min(g);
+    fn limiter_sparse_pulse_never_exceeds_threshold() {
+        let mut c = chain();
+        let frames = 4_096usize;
+        let mut input = vec![0.0f32; frames * 2];
+        // 每 256 帧打一个 10.0 的脉冲（两声道），脉冲之间是静音（窗口被完全清空）。
+        for f in 0..frames {
+            if f % 256 == 100 {
+                input[f * 2] = 10.0;
+                input[f * 2 + 1] = 10.0;
+            }
         }
-        assert!(min_gain < 1.0, "满幅正弦应触发限幅（最小增益 {min_gain}）");
+        let mut out = vec![0.0f32; input.len()];
+        c.process(&input, &mut out, 2);
+        let peak = out.iter().fold(0.0f32, |a, b| a.max(b.abs()));
+        assert!(
+            peak <= 0.99 + 1e-5,
+            "稀疏脉冲输出峰值 {peak} 超过阈值 0.99（峰值窗口长度不足？）"
+        );
+        // 同时必须真的贴近阈值——否则「输出恒为 0」也能骗过上面那条断言。
+        assert!(
+            peak > 0.98,
+            "稀疏脉冲应被限到贴近阈值而不是被压成静音，实测 {peak}"
+        );
     }
 
     #[test]
     fn limiter_still_active_when_normalize_enabled() {
-        let mut c = chain();
-        c.reconfigure(DspConfig {
+        // 场景 A（**有区分力**）：normalize = false，响度增益恒为 1.0。
+        // 若有人把上一轮那个已被推翻的 `need_limit = gain > 1.0 + 1e-6` 判据
+        // 加回来，此时增益 == 1.0 会让限幅器被整个跳过，1.3 的音源原样输出。
+        let mut c = chain(); // 默认 normalize = false
+        let hot = vec![1.3f32; 4_096];
+        let mut out_a = vec![0.0f32; 4_096];
+        c.process(&hot, &mut out_a, 2);
+        let peak_a = out_a.iter().fold(0.0f32, |a, b| a.max(b.abs()));
+        assert!(
+            peak_a <= 0.99 + 1e-4,
+            "normalize=false 时限幅器也必须生效（增益恒为 1.0，不能作为跳过判据），实测 {peak_a}"
+        );
+
+        // 场景 B：normalize = true + 极安静曲目（-40 LUFS → 增益被钳到 +12dB）。
+        let mut c2 = chain();
+        c2.reconfigure(DspConfig {
             normalize: true,
             ..DspConfig::default()
         });
-        c.set_track_loudness(Some(-40.0));
+        c2.set_track_loudness(Some(-40.0));
         let input = vec![0.9f32; 4_096];
-        let mut out = vec![0.0f32; 4_096];
-        c.process(&input, &mut out, 2);
-        let peak = out.iter().fold(0.0f32, |a, b| a.max(b.abs()));
-        assert!(peak <= 1.0, "响度归一化开启时限幅仍应生效，实测 {peak}");
+        let mut out_b = vec![0.0f32; 4_096];
+        c2.process(&input, &mut out_b, 2);
+        let peak_b = out_b.iter().fold(0.0f32, |a, b| a.max(b.abs()));
+        assert!(peak_b <= 1.0, "响度归一化开启时限幅仍应生效，实测 {peak_b}");
     }
 
     #[test]
     fn limiter_output_never_exceeds_one_for_hot_source() {
         // 模拟 MP3 / AAC 解码过冲（symphonia 不削波，峰值 1.1 ~ 1.3 是常态）：
         // 这类音源必须被限幅器兜住，否则会被声卡硬削波。
+        //
+        // ⚠️ **这个测试守的不是旧限幅器的缺陷**（旧 0.95 / 新 0.99 都 ≤ 0.9901，
+        // 区分不了新旧），而是**上一轮那个已被推翻的错误修复**
+        // `need_limit = gain > 1.0 + 1e-6`：本例响度增益恒为 1.0（normalize=false），
+        // 该判据会把限幅器整个跳过，输出峰值 = 1.3 > 0.9901 → 断言失败。
+        // 也就是说它是「限幅器必须无条件工作」的守卫，别误以为它在测旧实现。
         let mut c = chain();
         let input: Vec<f32> = tone(440.0, 48_000, 4_096, 2)
             .into_iter()
