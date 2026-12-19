@@ -9,10 +9,17 @@
 //!   → 10 段均衡器（设备采样率 / 设备声道）
 //!   → 变速不变调（wsola）
 //!   → 响度静态增益
-//!   → 软限幅
+//!   → 前瞻式峰值限幅（整帧同一增益，固定延迟 `LOOKAHEAD_FRAMES` 帧）
 //!   → 淡入淡出
 //!   → 输出缓冲（设备采样率 / 设备声道）
 //! ```
+//!
+//! ## 限幅器为什么始终生效（不做「增益 > 1 才限幅」的判据）
+//!
+//! 音源本身就可能超过 1.0：symphonia 解码 MP3 / AAC 时不做削波，
+//! 解码后峰值 1.1 ~ 1.3 是常态。若只在「响度增益 > 1」时才限幅，
+//! 这些过冲会原样交给声卡被硬削波，爆音依旧。因此限幅器**无条件**工作，
+//! 由它保证输出永不超过阈值（详见 [`limiter`] 模块文档）。
 //!
 //! ## 为什么重采样排在均衡器之前（与架构 §7 示意图的偏差）
 //!
@@ -116,8 +123,12 @@ pub struct DspChain {
     pub stretcher: Option<Box<dyn TimeStretcher>>,
     /// 响度静态增益。
     pub gain: LoudnessGain,
-    /// 软限幅器。
+    /// 前瞻式峰值限幅器。
     pub limiter: Limiter,
+    /// 限幅器输入帧缓冲（长度 = 设备声道数，预分配，回调内零分配）。
+    limit_in: Vec<f32>,
+    /// 限幅器输出帧缓冲（长度 = 设备声道数，预分配，回调内零分配）。
+    limit_out: Vec<f32>,
     /// 当前淡入淡出系数（0..1）。
     fade: f32,
     /// 目标淡入淡出系数。
@@ -189,7 +200,9 @@ impl DspChain {
             resampler,
             stretcher,
             gain,
-            limiter: Limiter::new(0.95, 60.0, out_rate),
+            limiter: Limiter::new(0.99, 60.0, out_rate, out_channels),
+            limit_in: vec![0.0; usize::from(out_channels)],
+            limit_out: vec![0.0; usize::from(out_channels)],
             fade: 0.0,
             fade_target: 0.0,
             fade_step: 0.0,
@@ -407,18 +420,36 @@ impl DspChain {
 
         let room = self.outbox.capacity().saturating_sub(self.outbox.len());
         let take = self.stretched.len().min(room);
-        self.record_drop((self.stretched.len() - take) as u64);
-        // 先把 `stretched` 整块移出（`mem::take` 不分配），这样循环体里
-        // `advance_fade` / `limiter.tick` 可以安全地独占 `&mut self`（E0502）。
-        // 循环结束后把原 `Vec` 放回去，容量保持不变（零分配）。
+        // 限幅器按**帧**工作，因此 `take` 必须按设备声道整帧对齐；
+        // 凑不满一整帧的尾巴会被丢弃并计入 `dropped_samples`（绝不静默消失）。
+        let frames = take / out_ch;
+        let aligned = frames * out_ch;
+        self.record_drop((self.stretched.len() - aligned) as u64);
+        // 先把 `stretched` / `limit_out` 整块移出（`mem::take` 不分配），
+        // 这样循环体里 `limiter.tick_frame` / `advance_fade` / `outbox.push`
+        // 可以安全地独占 `&mut self`（E0502）。循环结束后把原 `Vec` 放回去，
+        // 容量保持不变（零分配）。
         let gain = self.gain.linear_gain();
         let stretched = std::mem::take(&mut self.stretched);
-        for sample in stretched.iter().take(take) {
-            let v = self.limiter.tick(*sample * gain);
-            let f = self.advance_fade();
-            self.outbox.push(v * f);
+        let mut limit_out = std::mem::take(&mut self.limit_out);
+        for f in 0..frames {
+            let base = f * out_ch;
+            // 1) 响度静态增益 → 限幅器输入帧缓冲（预分配，长度 = 设备声道数）
+            let src = &stretched[base..base + out_ch];
+            for (dst, s) in self.limit_in.iter_mut().zip(src.iter()) {
+                *dst = *s * gain;
+            }
+            // 2) 前瞻式限幅：整帧施加同一个增益（消除跨声道增益调制），
+            //    输出比输入晚 `LOOKAHEAD_FRAMES` 帧（48kHz 下约 0.67ms）。
+            self.limiter.tick_frame(&self.limit_in, &mut limit_out);
+            // 3) 淡入淡出 → 输出积压缓冲
+            for &v in &limit_out {
+                let fade = self.advance_fade();
+                self.outbox.push(v * fade);
+            }
         }
         self.stretched = stretched;
+        self.limit_out = limit_out;
 
         // 6) 排空积压缓冲到输出（`outbox_pos` 在第 5 步已归零）。
         let available = self.outbox.len() - self.outbox_pos;
@@ -562,7 +593,8 @@ mod tests {
         let mut out = vec![0.0f32; 4096];
         c.process(&input, &mut out, 2);
         // 前 1ms 是淡入（`out[0]` 接近 0），所以取淡入结束之后的样本断言：
-        // 两个声道都是 1.0 → 下混平均仍为 1.0，软限幅（阈值 0.95）会把它压到 0.95。
+        // 两个声道都是 1.0 → 下混平均仍为 1.0，前瞻式限幅器（阈值 0.99）
+        // 会把它压到 0.99（仍 > 0.5，不会被压成静音）。
         let tail = &out[256..];
         assert!(
             tail.iter().all(|v| *v <= 1.0 && *v > 0.5),
@@ -689,7 +721,7 @@ mod tests {
             ..DspConfig::default()
         });
         c.eq.reset();
-        // 输入幅度取 0.1：提升 12dB 后约 0.4，不会触发 0.95 的软限幅，
+        // 输入幅度取 0.1：提升 12dB 后约 0.4，不会触发 0.99 的限幅，
         // 这样能量比才能真实反映均衡器增益（满幅输入会被限幅器削平）。
         let input: Vec<f32> = tone(1000.0, 48_000, 16_384, 2)
             .into_iter()
@@ -863,5 +895,117 @@ mod tests {
         // 变速器构造成功时 applied_tempo 跟随配置；失败时恒为 1.0。
         let expected = if c.stretcher.is_some() { 2.0 } else { 1.0 };
         assert!((c.applied_tempo() - expected).abs() < 1e-6);
+    }
+
+    /* ---------- 前瞻式限幅器回归测试（旧实现是硬削波 + 跨声道调制） ---------- */
+
+    #[test]
+    fn limiter_keeps_full_scale_signal_below_threshold() {
+        // 满幅信号（峰值恰为 1.0）：输出不得超过阈值 0.99，
+        // 且必须**贴近 1.0**——旧实现会把它钉死在 0.95。
+        let mut c = chain();
+        let input = tone(440.0, 48_000, 4_096, 2);
+        let mut out = vec![0.0f32; input.len()];
+        c.process(&input, &mut out, 2);
+        let peak = out.iter().fold(0.0f32, |a, b| a.max(b.abs()));
+        assert!(
+            peak <= 0.99 + 1e-4,
+            "输出峰值不得超过阈值 0.99，实测 {peak}"
+        );
+        assert!(
+            peak > 0.95,
+            "满幅信号应贴近 1.0（未被压到旧阈值 0.95），实测 {peak}"
+        );
+    }
+
+    #[test]
+    fn limiter_gain_is_identical_across_channels() {
+        // 旧缺陷 2 的直接回归：逐样本 + 跨声道共享 env 时，
+        // L=1.2 / R=0.3 会让 R 被 L 的峰值拖到 0.2376（比值被破坏）。
+        // 新实现整帧同一增益，同一帧内 L/R 输出比必须等于输入比 1.2 / 0.3。
+        let mut c = chain();
+        let frames = 512usize;
+        let mut input = Vec::with_capacity(frames * 2);
+        for _ in 0..frames {
+            input.push(1.2f32); // L
+            input.push(0.3f32); // R
+        }
+        let mut out = vec![0.0f32; input.len()];
+        c.process(&input, &mut out, 2);
+        // 前瞻延迟 LOOKAHEAD_FRAMES 帧 + 1ms 淡入，跳过过渡段再断言。
+        let skip = limiter::LOOKAHEAD_FRAMES + 64;
+        for f in skip..frames {
+            let l_out = out[f * 2];
+            let r_out = out[f * 2 + 1];
+            assert!(
+                r_out.abs() > 1e-6,
+                "第 {f} 帧 R 声道不应被 L 的峰值压成 0（实测 {r_out}）"
+            );
+            let ratio = l_out / r_out;
+            assert!(
+                (ratio - 1.2 / 0.3).abs() < 1e-3,
+                "同一帧内 L/R 输出比必须等于输入比 1.2/0.3，第 {f} 帧实测 {ratio}"
+            );
+        }
+    }
+
+    #[test]
+    fn limiter_gain_changes_gradually() {
+        // 增益必须连续：相邻两帧增益变化不超过 RAMP（无瞬时跳变）。
+        let mut lim = Limiter::new(0.99, 60.0, 48_000, 2);
+        let mut frame = [0.0f32; 2];
+        let mut out = [0.0f32; 2];
+        let mut prev = lim.gain();
+        let mut min_gain = f32::MAX;
+        for i in 0..4_096 {
+            let t = i as f64 / 48_000.0;
+            let v = (2.0 * std::f64::consts::PI * 440.0 * t).sin() as f32;
+            frame[0] = v;
+            frame[1] = v;
+            lim.tick_frame(&frame, &mut out);
+            let g = lim.gain();
+            let delta = (g - prev).abs();
+            assert!(
+                delta <= limiter::RAMP + 1e-5,
+                "第 {i} 帧增益跳变 {delta} 超过 RAMP {}",
+                limiter::RAMP
+            );
+            prev = g;
+            min_gain = min_gain.min(g);
+        }
+        assert!(min_gain < 1.0, "满幅正弦应触发限幅（最小增益 {min_gain}）");
+    }
+
+    #[test]
+    fn limiter_still_active_when_normalize_enabled() {
+        let mut c = chain();
+        c.reconfigure(DspConfig {
+            normalize: true,
+            ..DspConfig::default()
+        });
+        c.set_track_loudness(Some(-40.0));
+        let input = vec![0.9f32; 4_096];
+        let mut out = vec![0.0f32; 4_096];
+        c.process(&input, &mut out, 2);
+        let peak = out.iter().fold(0.0f32, |a, b| a.max(b.abs()));
+        assert!(peak <= 1.0, "响度归一化开启时限幅仍应生效，实测 {peak}");
+    }
+
+    #[test]
+    fn limiter_output_never_exceeds_one_for_hot_source() {
+        // 模拟 MP3 / AAC 解码过冲（symphonia 不削波，峰值 1.1 ~ 1.3 是常态）：
+        // 这类音源必须被限幅器兜住，否则会被声卡硬削波。
+        let mut c = chain();
+        let input: Vec<f32> = tone(440.0, 48_000, 4_096, 2)
+            .into_iter()
+            .map(|v| v * 1.3)
+            .collect();
+        let mut out = vec![0.0f32; input.len()];
+        c.process(&input, &mut out, 2);
+        let peak = out.iter().fold(0.0f32, |a, b| a.max(b.abs()));
+        assert!(
+            peak <= 0.99 + 1e-4,
+            "峰值 1.3 的音源输出不得超过阈值，实测 {peak}"
+        );
     }
 }
