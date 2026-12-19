@@ -2076,7 +2076,17 @@ mod tests {
             }
             sink(&mut out);
         }
-        (pushed.saturating_sub(producer.available()), shared)
+        (ring_consumed(&producer, pushed), shared)
+    }
+
+    /// 由「累计推入数」反推「累计被回调消费掉的样本数」。
+    ///
+    /// `RingProducer::available()` 是**空闲槽位**数，不是已填充数：
+    /// `已填充 = capacity - available`，而 `已消费 = 已推入 - 已填充`。
+    fn ring_consumed(producer: &RingProducer, pushed: usize) -> usize {
+        pushed
+            .saturating_add(producer.available())
+            .saturating_sub(producer.capacity())
     }
 
     #[test]
@@ -2085,11 +2095,16 @@ mod tests {
         assert!((source_frames_per_device_frame(48_000, 48_000, 1.0) - 1.0).abs() < 1e-9);
         // 变速：倍速时源消耗更快
         assert!((source_frames_per_device_frame(48_000, 48_000, 2.0) - 2.0).abs() < 1e-9);
-        // 非法输入兜底为 1.0，绝不 panic
+        // 非法变速倍率兜底成 1.0（倍率，不是比率），绝不 panic
+        assert!((source_frames_per_device_frame(44_100, 48_000, f32::NAN) - 0.918_75).abs() < 1e-9);
+        assert!((source_frames_per_device_frame(44_100, 48_000, -2.0) - 0.918_75).abs() < 1e-9);
+        assert!((source_frames_per_device_frame(44_100, 48_000, 0.0) - 0.918_75).abs() < 1e-9);
+        // 非法采样率兜底成 1.0（既不除零也不 panic）
         assert!((source_frames_per_device_frame(0, 48_000, 1.0) - 1.0).abs() < 1e-9);
         assert!((source_frames_per_device_frame(44_100, 0, 1.0) - 1.0).abs() < 1e-9);
-        assert!((source_frames_per_device_frame(44_100, 48_000, f32::NAN) - 1.0).abs() < 1e-9);
-        assert!((source_frames_per_device_frame(44_100, 48_000, -2.0) - 1.0).abs() < 1e-9);
+        // 极端比率被钳制，不会让回调索取天文数字
+        assert!(source_frames_per_device_frame(4_000_000, 8_000, 2.0) <= 64.0);
+        assert!(source_frames_per_device_frame(8_000, 4_000_000, 2.0) >= 1.0 / 64.0);
     }
 
     #[test]
@@ -2229,7 +2244,7 @@ mod tests {
             }
             sink(&mut out);
         }
-        let consumed = pushed.saturating_sub(producer.available());
+        let consumed = ring_consumed(&producer, pushed);
         let ratio = (consumed / 2) as f64 / (callbacks * out_frames) as f64;
         assert!(
             (ratio - 1.0).abs() < 0.005,

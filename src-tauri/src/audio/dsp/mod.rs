@@ -821,14 +821,36 @@ mod tests {
 
     #[test]
     fn dropped_stays_zero_for_normal_passthrough() {
+        // 喂入量 == 输出量（同采样率、每次 512 帧进 / 512 帧出）：
+        // 积压缓冲收支平衡，一个样本都不该丢。
         let mut c = chain();
-        let input = tone(440.0, 48_000, 1_024, 2);
+        let input = tone(440.0, 48_000, 512, 2);
         for _ in 0..256 {
             let mut out = vec![0.0f32; 1_024];
             c.process(&input, &mut out, 2);
         }
         assert_eq!(c.dropped_samples(), 0, "正常直通不应丢弃样本");
         assert!(c.outbox_backlog() < OUTBOX_CAP / 8);
+    }
+
+    #[test]
+    fn unbalanced_feed_is_counted_not_silent() {
+        // 喂入量长期大于输出量（2:1）：积压缓冲被撑满后必须丢弃并计数，
+        // 而不是像修复前那样「无声无息地少一段」。
+        let mut c = chain();
+        let input = tone(440.0, 48_000, 1_024, 2);
+        for _ in 0..256 {
+            let mut out = vec![0.0f32; 1_024];
+            c.process(&input, &mut out, 2);
+        }
+        assert!(
+            c.dropped_samples() > 0,
+            "收支不平衡时必须统计被丢弃的样本数"
+        );
+        assert!(
+            c.outbox_backlog() <= OUTBOX_CAP,
+            "未消费积压不得超过容量上限"
+        );
     }
 
     #[test]
