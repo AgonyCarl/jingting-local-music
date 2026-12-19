@@ -781,15 +781,8 @@ mod tests {
             "未消费积压必须有界，实测 {}（容量 {OUTBOX_CAP}）",
             c.outbox_backlog()
         );
-        assert_eq!(
-            c.dropped_samples(),
-            0,
-            "连续 6000 次回调不应丢弃任何样本"
-        );
-        assert!(
-            produced > 0,
-            "整条链必须持续产出设备帧（实测 {produced}）"
-        );
+        assert_eq!(c.dropped_samples(), 0, "连续 6000 次回调不应丢弃任何样本");
+        assert!(produced > 0, "整条链必须持续产出设备帧（实测 {produced}）");
     }
 
     #[test]
@@ -812,10 +805,7 @@ mod tests {
         let input = vec![0.1f32; 4_096];
         let mut out = vec![0.0f32; 4_096];
         c.process(&input, &mut out, 2);
-        assert!(
-            c.dropped_samples() > 0,
-            "积压缓冲满时必须统计丢弃的样本数"
-        );
+        assert!(c.dropped_samples() > 0, "积压缓冲满时必须统计丢弃的样本数");
         assert!(c.outbox_backlog() <= OUTBOX_CAP);
     }
 
@@ -826,10 +816,7 @@ mod tests {
         let mut out = vec![0.75f32; 512];
         c.process(&[], &mut out, 2);
         assert_eq!(c.last_frames_out(), 0);
-        assert!(
-            out.iter().all(|v| *v == 0.0),
-            "未写满的尾部必须补静音"
-        );
+        assert!(out.iter().all(|v| *v == 0.0), "未写满的尾部必须补静音");
     }
 
     #[test]

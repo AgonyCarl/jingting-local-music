@@ -1379,10 +1379,7 @@ fn build_sink(
             }
         } else {
             shared.underrun_streak.store(0, Ordering::Relaxed);
-            if want == 0
-                && shared.eof.load(Ordering::Acquire)
-                && consumer.available() == 0
-            {
+            if want == 0 && shared.eof.load(Ordering::Acquire) && consumer.available() == 0 {
                 // 回调缓冲极小、这次一个源样本都不用取：ring 已空且到 EOF，
                 // 仍要标记 drained，否则曲目永远等不到「播完」。
                 shared.drained.store(true, Ordering::Release);
