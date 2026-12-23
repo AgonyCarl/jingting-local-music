@@ -107,14 +107,17 @@ impl Resampler {
 
     /// 换曲时更新源采样率。
     ///
-    /// 只调整比率，不重建对象，因此**不分配内存**。
+    /// 只调整比率，不重建对象，因此**不分配内存**
+    /// （rubato 5.1.1 的 `Async::set_resample_ratio` 只做范围校验 +
+    /// `apply_ratio` + `update_lengths`，全是字段赋值与算术，零分配）。
     ///
-    /// **刻意不做「比率未变就早退」**：rubato 的 `Resampler::reset()` 与
-    /// `Adjustable::set_resample_ratio` 都可能改动内部状态，本结构体的
-    /// `in_rate` 字段并不总是与 rubato 内部的实际比率一致。早退会让
-    /// 「外部认为已经设过」而「内部其实已被复位」的情况**永久错位**，
-    /// 表现为换曲 / seek 之后源采样率被当成 1:1 直通（音调升高、音色异常）。
-    /// 重复施加同一个比率是幂等的，代价只有一次算术运算，因此这里无条件重设。
+    /// **刻意不做「比率未变就早退」**：rubato 的 `Async::reset()` 会把内部
+    /// `resample_ratio` / `target_ratio` **一并恢复成构造值**（见
+    /// [`Resampler::reset`] 的说明），而本结构体的 `in_rate` 字段并不跟着变。
+    /// 早退会让「外部认为已经设过」而「内部其实已被复位」的情况**永久错位**，
+    /// 表现为换源 / seek 之后 44.1k 源被当成 1:1 直通（1.0884 倍速、
+    /// 音高升约 1.47 半音）。重复施加同一个比率是幂等的，代价只有一次
+    /// 算术运算，因此这里无条件重设。
     pub fn set_input_rate(&mut self, in_rate: u32) {
         self.in_rate = in_rate.max(1);
         self.apply_ratio(false);
@@ -122,28 +125,40 @@ impl Resampler {
 
     /// 清空内部缓冲并复位滤波器状态（seek / 换源后调用）。
     ///
-    /// **必须同时重新施加比率**：只复位不重设时，rubato 内部的
-    /// `resample_ratio` 未必保留（定性结论见本模块测试
-    /// `rubato_inner_reset_ratio_characterization`），
-    /// 一旦被复位成构造时的 1.0，「44.1k 源 → 48k 设备」就会退化成 1:1 直通。
+    /// **必须同时重新施加比率**：rubato 5.1.1 的 `Async::reset()` 实现是
+    ///
+    /// ```text
+    /// self.resample_ratio = self.resample_ratio_original;
+    /// self.target_ratio  = self.resample_ratio_original;
+    /// ```
+    ///
+    /// 也就是把比率**恢复成构造值**。本结构体用 `Async::new_sinc(1.0, ...)`
+    /// 构造，所以复位后比率恒为 1.0 —— 只复位不重设，「44.1k 源 → 48k 设备」
+    /// 就会退化成 1:1 直通。
     pub fn reset(&mut self) {
         self.apply_ratio(true);
     }
 
     /// 把当前 `out_rate / in_rate` 重新施加到 rubato（纯算术，零分配）。
     ///
-    /// - `reset = true`：先清空输入缓冲与滤波器状态（换源 / seek）；
-    /// - `reset = false`：只改比率，保留已缓冲的样本（同一首曲目内微调）。
+    /// - `reset_state = true`：先清空输入缓冲与滤波器状态（换源 / seek）；
+    /// - `reset_state = false`：只改比率，保留已缓冲的样本（同一首曲目内微调）。
+    ///
+    /// **参数名刻意不叫 `reset`**：`Adjustable::set_resample_ratio` 的第二个
+    /// 参数叫 **`ramp`**，语义是「在下一个 chunk 期间从旧比率线性过渡到新比率」，
+    /// **不是**「复位内部状态」。换源 / seek 必须**立即**生效，因此这里恒传
+    /// `ramp = false`；传 `true` 会让新曲目的第一个 chunk 继续用旧比率处理。
     ///
     /// 比率越界时静默保持原比率，**绝不 panic**（回调内红线 2）。
-    fn apply_ratio(&mut self, reset: bool) {
-        if reset {
+    fn apply_ratio(&mut self, reset_state: bool) {
+        if reset_state {
             self.pending.clear();
             self.pending_pos = 0;
             self.inner.reset();
         }
         let ratio = f64::from(self.out_rate) / f64::from(self.in_rate);
         if let Some(adj) = self.inner.as_adjustable() {
+            // 第二个参数是 `ramp`（渐变），必须恒为 `false`：见本方法文档。
             let _ = adj.set_resample_ratio(
                 ratio.clamp(1.0 / MAX_RELATIVE_RATIO, MAX_RELATIVE_RATIO),
                 false,
@@ -379,6 +394,14 @@ mod tests {
     /// 喂 1 秒 44.1kHz 立体声（88 200 样本）→ 48kHz 输出应约 96 000 样本。
     /// `reset()` 之后再喂同样的音频，输出长度必须仍然约 96 000；
     /// 若比率被复位成 1.0，输出会退化成与输入等长（88 200）。
+    ///
+    /// **这是有效的回归护栏**：rubato 5.1.1 的 `Async::reset()` 源码明确写着
+    /// `self.resample_ratio = self.resample_ratio_original`，也就是**确实会**
+    /// 把比率复位成构造值（本结构体构造时传的是 1.0）。因此把
+    /// [`Resampler::reset`] 里的 `apply_ratio(true)` 改回去，本测试必然失败
+    /// （实测预期 `second ≈ 88 200`，相对漂移 ≈ 0.081 > 0.02）。
+    ///
+    /// `println!` 的三个数字**需要 `--nocapture` 才能看到**（CI 已配置）。
     #[test]
     fn ratio_survives_reset() {
         let mut r = Resampler::new(48_000, 2).unwrap();
@@ -462,8 +485,17 @@ mod tests {
     /// - `second ≈ first` → rubato 保留了比率；
     /// - `second ≈ input` → rubato 把比率复位成了 1.0。
     ///
-    /// 断言只要求落在这两种已知行为之一（排除第三种未知行为），
-    /// 具体数值打印在测试输出里，供 CI 日志判读。
+    /// **rubato 5.1.1 的源码已给出答案**：`Async::reset()` 里写的是
+    /// `self.resample_ratio = self.resample_ratio_original;` —— **确实会**复位，
+    /// 而本结构体构造时传的原始比率是 1.0。因此**预期 `second ≈ input`**。
+    /// 本测试是对该结论的实测复核（rubato 升级后行为若变，这里会打印新数字）。
+    ///
+    /// 断言只要求落在这两种已知行为之一（排除第三种未知行为），所以它是
+    /// **定性测试而不是回归护栏** —— 真正的护栏是 [`ratio_survives_reset`] 与
+    /// [`set_input_rate_reapplies_ratio_even_when_unchanged`]。
+    ///
+    /// `println!` 的三个数字**需要 `--nocapture` 才能在 CI 日志看到**
+    /// （`.github/workflows/ci.yml` 的「单元测试」步骤已加 `-- --nocapture`）。
     #[test]
     fn rubato_inner_reset_ratio_characterization() {
         let mut r = Resampler::new(48_000, 2).unwrap();

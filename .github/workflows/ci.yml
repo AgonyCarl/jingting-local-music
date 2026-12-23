@@ -182,7 +182,11 @@ jobs:
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
       - name: 单元测试
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        # `--nocapture` 让测试里的 `println!` 直接进 CI 日志。
+        # `rubato_inner_reset_ratio_characterization` / `ratio_survives_reset`
+        # 靠它输出 input / first / second 三个长度，用于判读 rubato 的
+        # `Async::reset()` 是否复位 `resample_ratio`。
+        run: cargo test --manifest-path src-tauri/Cargo.toml -- --nocapture
 
       - name: 依赖树零联网检查（Windows 目标）
         shell: bash

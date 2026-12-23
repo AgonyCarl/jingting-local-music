@@ -1242,11 +1242,18 @@ impl PlaybackEngine {
     /// 回调内**只允许 `store`**（红线 2：零分配 / 零锁 / 零日志），所以真正的
     /// 日志落在这里。用于排查「重采样比率未生效」「输出积压」这类只靠听感
     /// 很难定位的问题。
+    ///
+    /// **刻意不做 `!active` 早退**：换源瞬间 `active` 为 false，而那恰恰是最
+    /// 需要看的时刻（重采样比率有没有被重新施加）。早退会让诊断日志在换源
+    /// 期间完全静默。
+    ///
+    /// 日志级别是 `debug`，默认（`LMP_LOG=info`）不输出；排查时用
+    /// `LMP_LOG=debug` 打开。开启后每 250ms 一行，属于诊断模式的可接受开销。
     fn poll_diagnostics(&self) {
-        if !self.shared.active.load(Ordering::Acquire) {
-            return;
-        }
         tracing::debug!(
+            active = self.shared.active.load(Ordering::Acquire),
+            paused = self.shared.paused.load(Ordering::Acquire),
+            generation = self.shared.generation.load(Ordering::Acquire),
             src_rate = self.shared.src_rate.load(Ordering::Relaxed),
             src_channels = self.shared.src_channels.load(Ordering::Relaxed),
             resample_active = self.shared.diag_resample_active.load(Ordering::Relaxed),
@@ -1408,6 +1415,40 @@ fn build_sink(
             dsp.fade_to(load_f32(&shared.fade_target_bits), FADE_MS);
         }
 
+        // 5.1) 诊断量：只做原子 `store`，零分配 / 零锁 / 零日志（红线 2）。
+        //
+        //      **必须放在第 6 步之前**：换源瞬间 `active` 为 false，第 6 步会
+        //      输出静音后直接 return —— 而换源瞬间恰恰是最需要看的时刻
+        //      （重采样比率有没有被重新施加、白噪就发生在这里）。放在第 6 步
+        //      之后会让诊断量在换源期间一直停留在上一首的旧值。
+        //
+        //      由 250ms ticker 的 `poll_diagnostics` 读出来打 `tracing::debug!`。
+        if let Some(r) = dsp.resampler.as_ref() {
+            shared
+                .diag_resample_active
+                .store(r.is_active(), Ordering::Relaxed);
+            shared
+                .diag_resampler_in_rate
+                .store(r.input_rate(), Ordering::Relaxed);
+            shared
+                .diag_resampler_out_rate
+                .store(r.output_rate(), Ordering::Relaxed);
+            shared.diag_pending_samples.store(
+                u32::try_from(r.buffered_samples()).unwrap_or(u32::MAX),
+                Ordering::Relaxed,
+            );
+        } else {
+            shared.diag_resample_active.store(false, Ordering::Relaxed);
+        }
+        shared.diag_ring_available.store(
+            u32::try_from(consumer.available()).unwrap_or(u32::MAX),
+            Ordering::Relaxed,
+        );
+        shared.diag_outbox_backlog.store(
+            u32::try_from(dsp.outbox_backlog()).unwrap_or(u32::MAX),
+            Ordering::Relaxed,
+        );
+
         // 6) 没有就绪数据源 / 暂停 → 输出静音，不消费 ring。
         if !shared.active.load(Ordering::Acquire) || shared.paused.load(Ordering::Acquire) {
             for sample in out.iter_mut() {
@@ -1469,35 +1510,6 @@ fn build_sink(
         // 11) 交给设备的帧数（供 PositionEstimator 使用）。
         let frames = (out.len() / out_ch) as u64;
         shared.frames_written.fetch_add(frames, Ordering::Release);
-
-        // 12) 诊断量：只做原子 `store`，零分配 / 零锁 / 零日志（红线 2）。
-        //     由 250ms ticker 读出来打 `tracing::debug!`，用于排查
-        //     「重采样比率未生效」「输出积压」这类只靠听感很难定位的问题。
-        if let Some(r) = dsp.resampler.as_ref() {
-            shared
-                .diag_resample_active
-                .store(r.is_active(), Ordering::Relaxed);
-            shared
-                .diag_resampler_in_rate
-                .store(r.input_rate(), Ordering::Relaxed);
-            shared
-                .diag_resampler_out_rate
-                .store(r.output_rate(), Ordering::Relaxed);
-            shared.diag_pending_samples.store(
-                u32::try_from(r.buffered_samples()).unwrap_or(u32::MAX),
-                Ordering::Relaxed,
-            );
-        } else {
-            shared.diag_resample_active.store(false, Ordering::Relaxed);
-        }
-        shared.diag_ring_available.store(
-            u32::try_from(consumer.available()).unwrap_or(u32::MAX),
-            Ordering::Relaxed,
-        );
-        shared.diag_outbox_backlog.store(
-            u32::try_from(dsp.outbox_backlog()).unwrap_or(u32::MAX),
-            Ordering::Relaxed,
-        );
     })
 }
 
@@ -1642,7 +1654,11 @@ fn decode_one(
         "解码开始"
     );
     if reused && !can_reuse {
-        tracing::warn!(
+        // `info!` 而非 `warn!`：修复后「同路径 + start_ms == 0」是完全正常的路径
+        // —— 单曲循环每次重播、`prev()` 播超 3 秒回开头、队列里同一文件连续出现、
+        // 用户在 UI 上反复点从头播放，都会走到这里。用 `warn!` 会把正常行为
+        // 污染成告警。
+        tracing::info!(
             generation,
             track_id,
             start_ms,
