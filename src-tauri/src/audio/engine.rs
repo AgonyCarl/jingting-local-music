@@ -2492,6 +2492,13 @@ mod tests {
         std::fs::write(path, bytes).unwrap();
     }
 
+    /// `decode_one` 交回的可复用解码器（路径 + 解码器）。
+    type ReusableDecoder = (PathBuf, Box<dyn Decoder>);
+
+    /// `run_decode_once` 的返回值：（ring 里实际填充的样本数, 收到的 `Ready`
+    /// 事件数, 交回的可复用解码器）。
+    type DecodeOnceResult = (usize, usize, Option<ReusableDecoder>);
+
     /// 跑一次 `decode_one`，返回（ring 里实际填充的样本数, 收到的 `Ready` 事件数,
     /// 交回的可复用解码器）。
     ///
@@ -2501,9 +2508,9 @@ mod tests {
     fn run_decode_once(
         path: &Path,
         start_ms: u64,
-        current: Option<(PathBuf, Box<dyn Decoder>)>,
-    ) -> (usize, usize, Option<(PathBuf, Box<dyn Decoder>)>) {
-        let (producer, mut consumer) = ring::create(1 << 20);
+        current: Option<ReusableDecoder>,
+    ) -> DecodeOnceResult {
+        let (producer, consumer) = ring::create(1 << 20);
         let shared = Arc::new(Shared::new());
         let generation = shared.generation.load(Ordering::Acquire);
         let (evt_tx, evt_rx) = bounded::<WorkerEvent>(8);
