@@ -1488,9 +1488,7 @@ fn build_sink(
                 Ordering::Relaxed,
             );
         } else {
-            shared
-                .diag_resample_active
-                .store(false, Ordering::Relaxed);
+            shared.diag_resample_active.store(false, Ordering::Relaxed);
         }
         shared.diag_ring_available.store(
             u32::try_from(consumer.available()).unwrap_or(u32::MAX),
@@ -2540,7 +2538,10 @@ mod tests {
         while let Some(buf) = dec.next_buffer().unwrap() {
             frames += buf.frames();
         }
-        assert!(frames > 40_000, "1 秒 44.1kHz 应解出约 44100 帧，实际 {frames}");
+        assert!(
+            frames > 40_000,
+            "1 秒 44.1kHz 应解出约 44100 帧，实际 {frames}"
+        );
         // 再取一次，确认 symphonia 在 EOF 之后不会回绕。
         assert!(
             dec.next_buffer().unwrap().is_none(),

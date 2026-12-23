@@ -488,8 +488,8 @@ mod tests {
             second.len()
         );
 
-        let preserved = (second.len() as f64 - first.len() as f64).abs()
-            <= first.len() as f64 * 0.02;
+        let preserved =
+            (second.len() as f64 - first.len() as f64).abs() <= first.len() as f64 * 0.02;
         let reset_to_one =
             (second.len() as f64 - input.len() as f64).abs() <= input.len() as f64 * 0.02;
         assert!(
