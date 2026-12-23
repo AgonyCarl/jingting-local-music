@@ -58,3 +58,10 @@ scripts/                   gen-icons / check-offline / build-portable
 
 - 未购买商业代码签名证书，首次运行会触发 SmartScreen 提示，放行步骤见随包附带的 `使用说明.txt`。
 - Windows 10 全新安装 / LTSC / Server 可能缺少 WebView2 运行时：装 `setup.exe`（内嵌离线安装器）或手动安装；程序自身不发起任何下载。
+
+## 下载安装使用
+- 下载release后，直接解压，进入dist-release目录，解压LocalMusicPlayer-0.1.0-windows-x64-portable.zip，进入解压后的目录后，双击运行LocalMusicPlayer.exe即可
+- 运行后，拖拉拽形式导入本地的音乐即可
+
+<img width="2007" height="1240" alt="image" src="https://github.com/user-attachments/assets/f62431d2-70ab-468b-8721-e0c12f5b09b8" />
+
