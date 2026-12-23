@@ -6,6 +6,7 @@
 - **零联网**：依赖树无任何 HTTP 客户端；CSP 白名单不含外部源；CI 静态扫描阻断。程序运行期间不发起任何网络请求。
 - **零运行时依赖**：成品 exe 静态链接 CRT，用户机器不需要 Rust / Node / VC++ 运行库 / .NET。
 - **便携模式**：exe 同目录存在 `portable.flag` 时，数据目录切到 `<exe 目录>\data\`；否则使用 `%APPDATA%\LocalMusicPlayer\`。
+- **纯AI编写**: 用workbuddy做的，花了作者8000积分（哭
 
 ## 目录结构
 
