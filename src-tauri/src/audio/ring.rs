@@ -38,10 +38,18 @@ impl RingProducer {
     }
 }
 
+/// `discard_all` 每次弹出的块大小（样本数）。
+///
+/// 取 4096：ring 满载（2 秒 × 48kHz × 2 声道 = 192 000 样本）时循环次数从
+/// 192 000 次降到 47 次，换源瞬间的回调耗时从「可闻的抖动」降到可忽略。
+const DISCARD_CHUNK: usize = 4096;
+
 /// 环形缓冲的消费端（音频回调线程独占）。
 #[derive(Debug)]
 pub struct RingConsumer {
     inner: Consumer<f32>,
+    /// `discard_all` 用的预分配丢弃缓冲（创建时一次性分配，回调内零分配）。
+    discard_scratch: Vec<f32>,
 }
 
 impl RingConsumer {
@@ -65,14 +73,22 @@ impl RingConsumer {
 
     /// 丢弃缓冲区内全部残留样本（generation 切换时用于作废在途音频）。
     ///
-    /// **实时安全**：只做指针推进，不拷贝、不分配。
+    /// **实时安全**：不阻塞、不分配、不加锁。实现是「分块弹出」——
+    /// 每次用预分配的 `discard_scratch` 弹出一整块（最多 [`DISCARD_CHUNK`] 样本），
+    /// 循环次数是 `O(n / DISCARD_CHUNK)` 而不是逐样本的 `O(n)`。
+    ///
+    /// 注意：`pop_partial_slice` 会**拷贝**样本到丢弃缓冲（rtrb 没有「只推进读指针」
+    /// 的 API），因此注释里「只做指针推进、不拷贝」的说法是错的；这里保留拷贝，
+    /// 但把它压到每块一次内存顺序写，代价可忽略。
     pub fn discard_all(&mut self) -> usize {
         let mut dropped = 0usize;
-        while self.inner.slots() > 0 {
-            match self.inner.pop() {
-                Ok(_) => dropped += 1,
-                Err(_) => break,
+        loop {
+            let (filled, _rest) = self.inner.pop_partial_slice(&mut self.discard_scratch);
+            let n = filled.len();
+            if n == 0 {
+                break;
             }
+            dropped += n;
         }
         dropped
     }
@@ -82,10 +98,14 @@ impl RingConsumer {
 ///
 /// `capacity` 为样本数（交织样本，非帧）。
 pub fn create(capacity: usize) -> (RingProducer, RingConsumer) {
-    let (producer, consumer) = RingBuffer::<f32>::new(capacity.max(1024));
+    let capacity = capacity.max(1024);
+    let (producer, consumer) = RingBuffer::<f32>::new(capacity);
     (
         RingProducer { inner: producer },
-        RingConsumer { inner: consumer },
+        RingConsumer {
+            inner: consumer,
+            discard_scratch: vec![0.0; DISCARD_CHUNK.min(capacity)],
+        },
     )
 }
 
@@ -138,6 +158,54 @@ mod tests {
         assert_eq!(c.discard_all(), 512);
         assert!(c.is_empty());
         assert_eq!(c.available(), 0);
+    }
+
+    /// 覆盖 `discard_all` 的**分块**路径。
+    ///
+    /// [`discard_all_clears_ring`] 用的是 `create(1024)`，容量 < [`DISCARD_CHUNK`]，
+    /// `discard_scratch` 只有 1024 样本，**永远走不到多块循环**。这里用
+    /// `create(1 << 17)`（131 072 ≥ 100 000，`discard_scratch` 才是满 4096），
+    /// 推入 100 000 样本：
+    ///
+    /// - 100 000 = 24 × 4096 + 1696 → 前 24 轮每轮弹满一整块，
+    ///   最后一轮只剩 1696（< `DISCARD_CHUNK`），**两个边界都覆盖到**；
+    /// - 断言返回值必须**精确等于** 100 000（少一块就是漏样本）。
+    #[test]
+    fn discard_all_handles_multiple_chunks() {
+        let (mut p, mut c) = create(1 << 17);
+        assert!(
+            p.capacity() >= 100_000,
+            "前提：ring 容量必须放得下 100 000 样本，实际 {}",
+            p.capacity()
+        );
+        let data = vec![0.25_f32; 100_000];
+        assert_eq!(p.push_slice(&data), 100_000, "前提：100 000 样本应全部推入");
+
+        assert_eq!(
+            c.discard_all(),
+            100_000,
+            "分块丢弃必须精确丢弃全部样本（100000 = 24×4096 + 1696）"
+        );
+        assert!(c.is_empty(), "ring 应被清空");
+        assert_eq!(c.available(), 0);
+
+        // 边界：ring 已空时再调一次应返回 0 且不死循环。
+        assert_eq!(c.discard_all(), 0, "空 ring 上 discard_all 应返回 0");
+    }
+
+    /// `discard_scratch` 的长度必须恰好是 `min(DISCARD_CHUNK, capacity)`，
+    /// 既保证分块路径可测，也保证不会为小 ring 白白分配 4096 样本。
+    #[test]
+    fn discard_scratch_is_capped_at_ring_capacity() {
+        let (_p, c) = create(1024);
+        assert_eq!(c.discard_scratch.len(), 1024, "小 ring 应按容量收缩");
+
+        let (_p2, c2) = create(1 << 17);
+        assert_eq!(
+            c2.discard_scratch.len(),
+            DISCARD_CHUNK,
+            "大 ring 应取满块大小"
+        );
     }
 
     #[test]
