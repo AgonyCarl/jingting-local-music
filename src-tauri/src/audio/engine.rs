@@ -197,6 +197,19 @@ struct Shared {
     underrun_streak: AtomicU32,
     /// DSP 链累计丢弃的样本数（诊断用；回调线程只写，控制面只读）。
     dsp_dropped: AtomicU64,
+    /* ---- 以下 6 个是纯诊断量：回调线程只 `store`，ticker 每 250ms 读出来打日志 ---- */
+    /// 诊断：回调侧重采样器当前是否生效（源率 ≠ 设备率）。
+    diag_resample_active: AtomicBool,
+    /// 诊断：回调侧重采样器的输入（源）采样率。
+    diag_resampler_in_rate: AtomicU32,
+    /// 诊断：回调侧重采样器的输出（设备）采样率。
+    diag_resampler_out_rate: AtomicU32,
+    /// 诊断：重采样器内部尚未消费的样本数。
+    diag_pending_samples: AtomicU32,
+    /// 诊断：ring 中当前可读的样本数。
+    diag_ring_available: AtomicU32,
+    /// 诊断：DSP 输出积压缓冲里尚未消费的样本数。
+    diag_outbox_backlog: AtomicU32,
 }
 
 /// 原子 `f32` 读取。
@@ -237,6 +250,12 @@ impl Shared {
             underrun_total: AtomicU64::new(0),
             underrun_streak: AtomicU32::new(0),
             dsp_dropped: AtomicU64::new(0),
+            diag_resample_active: AtomicBool::new(false),
+            diag_resampler_in_rate: AtomicU32::new(0),
+            diag_resampler_out_rate: AtomicU32::new(0),
+            diag_pending_samples: AtomicU32::new(0),
+            diag_ring_available: AtomicU32::new(0),
+            diag_outbox_backlog: AtomicU32::new(0),
         }
     }
 
@@ -912,11 +931,19 @@ impl PlaybackEngine {
     /* ---------------- 内部：换源 ---------------- */
 
     /// generation 自增：让解码线程与音频回调同时作废在途数据。
+    ///
+    /// 同时把 `src_rate` / `src_channels` 置 0：在解码线程写入新曲目的真实值之前
+    /// （`decode_one` 在发 `Ready` 之前才写），回调读到的必须是「未知」而不是
+    /// 上一首的参数。回调侧对 0 值有兜底（按设备参数处理），且 `active` 此时为
+    /// false、回调在输出静音后直接 return，因此不会改变任何可闻行为——
+    /// 只是消除了「换源瞬间回调拿上一首采样率跑最多 250ms」的窗口。
     fn bump_generation(&self) -> u64 {
         self.shared.active.store(false, Ordering::Release);
         self.shared.eof.store(false, Ordering::Release);
         self.shared.drained.store(false, Ordering::Release);
         self.shared.underrun_streak.store(0, Ordering::Release);
+        self.shared.src_rate.store(0, Ordering::Release);
+        self.shared.src_channels.store(0, Ordering::Release);
         self.shared.generation.fetch_add(1, Ordering::AcqRel) + 1
     }
 
@@ -969,6 +996,14 @@ impl PlaybackEngine {
         let generation = self.bump_generation();
         self.estimator.set_running(false);
         self.estimator.reanchor(start_ms);
+        tracing::info!(
+            generation,
+            track_id,
+            start_ms,
+            is_seek,
+            path = %path.display(),
+            "换源"
+        );
 
         if self
             .cmd_tx
@@ -1133,7 +1168,11 @@ impl PlaybackEngine {
         self.estimator.set_running(false);
         self.emit(PlaybackEvent::TrackEnded { track_id });
 
-        let next = lock(&self.queue).next_index();
+        let (next, mode) = {
+            let queue = lock(&self.queue);
+            (queue.next_index(), queue.mode())
+        };
+        tracing::info!(track_id, mode = ?mode, next = ?next, "曲目播完");
         match next {
             Some(index) => {
                 if let Err(err) = self.play_at(index) {
@@ -1196,6 +1235,29 @@ impl PlaybackEngine {
             return;
         }
         self.on_track_ended();
+    }
+
+    /// 把回调线程写下的诊断原子量读出来打一条 `debug` 日志（每 250ms 一次）。
+    ///
+    /// 回调内**只允许 `store`**（红线 2：零分配 / 零锁 / 零日志），所以真正的
+    /// 日志落在这里。用于排查「重采样比率未生效」「输出积压」这类只靠听感
+    /// 很难定位的问题。
+    fn poll_diagnostics(&self) {
+        if !self.shared.active.load(Ordering::Acquire) {
+            return;
+        }
+        tracing::debug!(
+            src_rate = self.shared.src_rate.load(Ordering::Relaxed),
+            src_channels = self.shared.src_channels.load(Ordering::Relaxed),
+            resample_active = self.shared.diag_resample_active.load(Ordering::Relaxed),
+            resampler_in_rate = self.shared.diag_resampler_in_rate.load(Ordering::Relaxed),
+            resampler_out_rate = self.shared.diag_resampler_out_rate.load(Ordering::Relaxed),
+            pending_samples = self.shared.diag_pending_samples.load(Ordering::Relaxed),
+            ring_available = self.shared.diag_ring_available.load(Ordering::Relaxed),
+            outbox_backlog = self.shared.diag_outbox_backlog.load(Ordering::Relaxed),
+            dsp_dropped = self.shared.dsp_dropped.load(Ordering::Relaxed),
+            "音频管线诊断"
+        );
     }
 }
 
@@ -1407,6 +1469,37 @@ fn build_sink(
         // 11) 交给设备的帧数（供 PositionEstimator 使用）。
         let frames = (out.len() / out_ch) as u64;
         shared.frames_written.fetch_add(frames, Ordering::Release);
+
+        // 12) 诊断量：只做原子 `store`，零分配 / 零锁 / 零日志（红线 2）。
+        //     由 250ms ticker 读出来打 `tracing::debug!`，用于排查
+        //     「重采样比率未生效」「输出积压」这类只靠听感很难定位的问题。
+        if let Some(r) = dsp.resampler.as_ref() {
+            shared
+                .diag_resample_active
+                .store(r.is_active(), Ordering::Relaxed);
+            shared
+                .diag_resampler_in_rate
+                .store(r.input_rate(), Ordering::Relaxed);
+            shared
+                .diag_resampler_out_rate
+                .store(r.output_rate(), Ordering::Relaxed);
+            shared.diag_pending_samples.store(
+                u32::try_from(r.buffered_samples()).unwrap_or(u32::MAX),
+                Ordering::Relaxed,
+            );
+        } else {
+            shared
+                .diag_resample_active
+                .store(false, Ordering::Relaxed);
+        }
+        shared.diag_ring_available.store(
+            u32::try_from(consumer.available()).unwrap_or(u32::MAX),
+            Ordering::Relaxed,
+        );
+        shared.diag_outbox_backlog.store(
+            u32::try_from(dsp.outbox_backlog()).unwrap_or(u32::MAX),
+            Ordering::Relaxed,
+        );
     })
 }
 
@@ -1497,6 +1590,17 @@ fn decoder_worker(rx: Receiver<DecodeCmd>, evt_tx: Sender<WorkerEvent>, shared: 
     }
 }
 
+/// 在解码器上 seek 到 `start_ms`：先 Accurate，失败回退 Coarse
+/// （架构 §8「seek 失败回退 Coarse」），返回实际落点（毫秒）。
+fn seek_with_fallback(decoder: &mut dyn Decoder, start_ms: u64) -> AppResult<u64> {
+    let target = Duration::from_millis(start_ms);
+    let landed = match decoder.seek(target, SeekMode::Accurate) {
+        Ok(landed) => landed,
+        Err(_) => decoder.seek(target, SeekMode::Coarse)?,
+    };
+    Ok(u64::try_from(landed.as_millis()).unwrap_or(start_ms))
+}
+
 /// 解码一首曲目直到 EOF / 被抢占 / 出错。
 ///
 /// 返回值是「可复用的解码器」（同路径时下次 seek 直接复用）。
@@ -1513,9 +1617,41 @@ fn decode_one(
 ) -> Option<(PathBuf, Box<dyn Decoder>)> {
     let producer = producer.as_mut()?;
 
-    // 同路径复用解码器（seek 只做 seek，不重开文件）。
+    // 解码器选择：
+    // - 同路径 + `start_ms > 0`（真正的时间 seek）→ 复用现有解码器，只做 seek；
+    // - 其余情况（含「同路径 + `start_ms == 0`」）→ **重开文件**。
+    //
+    // 为什么「同路径 + 从头开始」不能复用：曲目播完时 `on_track_ended()` 会用
+    // 同一路径、`start_ms = 0` 再次走 `decode_one`。而 symphonia 的
+    // `FormatReader::next_packet()` 在 EOF 之后**永久返回 `Ok(None)`**（不会回绕），
+    // 复用旧解码器会让预读循环立刻判定 EOF、一个样本都不推；控制面随即再次判定
+    // 「播完」，形成「播完 → 重播 → 立刻播完」的死循环（表现为播放键不停跳动
+    // 却不出声）。更保守地：即使解码器不在 EOF，`start_ms == 0` 也不 seek，
+    // 复用意味着「从当前位置继续」而不是「从头开始」，同样是错的。
+    //
+    // 之所以不改成「复用 + `seek(0)`」：symphonia 在已 EOF 的 format reader 上
+    // 能否回绕**没有测试覆盖**（`decoder_symphonia` 只验证了「seek 后能继续解码」），
+    // 而「从头播放」是最高频的路径，不能赌。
     let reused = matches!(&current, Some((p, _)) if p.as_path() == path);
-    let mut decoder: Box<dyn Decoder> = if reused {
+    let can_reuse = reused && start_ms > 0;
+    tracing::info!(
+        generation,
+        track_id,
+        start_ms,
+        reused,
+        can_reuse,
+        path = %path.display(),
+        "解码开始"
+    );
+    if reused && !can_reuse {
+        tracing::warn!(
+            generation,
+            track_id,
+            start_ms,
+            "同路径从头重播：丢弃已用过的解码器并重开文件"
+        );
+    }
+    let mut decoder: Box<dyn Decoder> = if can_reuse {
         match current {
             Some((_, d)) => d,
             None => return None,
@@ -1541,25 +1677,42 @@ fn decode_one(
         .unwrap_or(0);
 
     // seek：先 Accurate，失败回退 Coarse（架构 §8「seek 失败回退 Coarse」）。
-    let landed_ms = if start_ms > 0 {
-        let target = Duration::from_millis(start_ms);
-        match decoder.seek(target, SeekMode::Accurate) {
-            Ok(landed) => u64::try_from(landed.as_millis()).unwrap_or(start_ms),
-            Err(_) => match decoder.seek(target, SeekMode::Coarse) {
-                Ok(landed) => u64::try_from(landed.as_millis()).unwrap_or(start_ms),
-                Err(err) => {
-                    let _ = evt_tx.try_send(WorkerEvent::Failed {
-                        generation,
-                        code: err.code().to_string(),
-                        message: format!("跳转失败：{err}"),
-                    });
-                    return Some((path.to_path_buf(), decoder));
+    let mut landed_ms = 0u64;
+    if start_ms > 0 {
+        let first = seek_with_fallback(decoder.as_mut(), start_ms);
+        let seek_result: AppResult<u64> = match first {
+            Ok(landed) => Ok(landed),
+            Err(first_err) => {
+                if !can_reuse {
+                    Err(first_err)
+                } else {
+                    // 复用的解码器 seek 失败（常见于已读到 EOF、format reader
+                    // 无法回绕）：重开文件再试一次，仍然失败才上报错误。
+                    match open_decoder(path) {
+                        Ok(mut fresh) => match seek_with_fallback(fresh.as_mut(), start_ms) {
+                            Ok(landed) => {
+                                decoder = fresh;
+                                Ok(landed)
+                            }
+                            Err(err) => Err(err),
+                        },
+                        Err(err) => Err(err),
+                    }
                 }
-            },
+            }
+        };
+        match seek_result {
+            Ok(landed) => landed_ms = landed,
+            Err(err) => {
+                let _ = evt_tx.try_send(WorkerEvent::Failed {
+                    generation,
+                    code: err.code().to_string(),
+                    message: format!("跳转失败：{err}"),
+                });
+                return Some((path.to_path_buf(), decoder));
+            }
         }
-    } else {
-        0
-    };
+    }
 
     if shared.generation.load(Ordering::Acquire) != generation {
         return Some((path.to_path_buf(), decoder));
@@ -1607,6 +1760,17 @@ fn decode_one(
     shared
         .src_channels
         .store(u32::from(src_channels), Ordering::Release);
+    tracing::info!(
+        generation,
+        track_id,
+        src_rate,
+        src_channels,
+        landed_ms,
+        prebuffer_target = prebuffer,
+        prebuffered = pushed,
+        reached_eof,
+        "预读完成"
+    );
 
     shared.eof.store(false, Ordering::Release);
     shared.drained.store(false, Ordering::Release);
@@ -1712,6 +1876,9 @@ fn ticker_loop(weak: Weak<PlaybackEngine>) {
         // 2) 设备错误 / underrun。
         engine.poll_device_errors();
         engine.poll_underrun();
+
+        // 2.1) 音频管线诊断（回调只 store 原子量，日志在这里落盘）。
+        engine.poll_diagnostics();
 
         // 3) EOF 且 ring 抽干 → 播完。
         engine.poll_drained();
@@ -2274,5 +2441,180 @@ mod tests {
             "单声道源同样要按源采样率换算（实测 {ratio}）"
         );
         assert_eq!(shared.dsp_dropped.load(Ordering::Acquire), 0);
+    }
+
+    /* ---------- 单曲循环「播完 → 重播」死循环回归测试 ---------- */
+
+    /// 生成一个 16-bit PCM WAV（单声道），用于端到端解码验证。
+    ///
+    /// 与 `decoder_symphonia` 的测试夹具保持一致，**不引入任何新依赖**。
+    fn write_test_wav(path: &Path, sample_rate: u32, seconds: f32) {
+        let frames = (f64::from(sample_rate) * f64::from(seconds)) as usize;
+        let data_len = (frames * 2) as u32;
+        let mut bytes: Vec<u8> = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+        bytes.extend_from_slice(b"WAVE");
+        bytes.extend_from_slice(b"fmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        bytes.extend_from_slice(&1u16.to_le_bytes()); // 单声道
+        bytes.extend_from_slice(&sample_rate.to_le_bytes());
+        bytes.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_len.to_le_bytes());
+        for i in 0..frames {
+            let t = i as f64 / f64::from(sample_rate);
+            let v = (2.0 * std::f64::consts::PI * 440.0 * t).sin();
+            let s = (v * 30_000.0) as i16;
+            bytes.extend_from_slice(&s.to_le_bytes());
+        }
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    /// 跑一次 `decode_one`，返回（ring 里实际填充的样本数, 收到的 `Ready` 事件数,
+    /// 交回的可复用解码器）。
+    ///
+    /// ring 容量取 1 MiB：预读阈值 = `capacity / 2` = 524 288 样本，远大于
+    /// 1 秒 44.1kHz 单声道（44 100 样本），因此整段音频会在**预读阶段**读完，
+    /// `decode_one` 发完 `Ready` 就立刻返回，不会进入会阻塞的主循环。
+    fn run_decode_once(
+        path: &Path,
+        start_ms: u64,
+        current: Option<(PathBuf, Box<dyn Decoder>)>,
+    ) -> (usize, usize, Option<(PathBuf, Box<dyn Decoder>)>) {
+        let (producer, mut consumer) = ring::create(1 << 20);
+        let shared = Arc::new(Shared::new());
+        let generation = shared.generation.load(Ordering::Acquire);
+        let (evt_tx, evt_rx) = bounded::<WorkerEvent>(8);
+        let mut producer_opt = Some(producer);
+
+        let next = decode_one(
+            generation,
+            path,
+            start_ms,
+            1,
+            current,
+            &mut producer_opt,
+            &shared,
+            &evt_tx,
+        );
+
+        let filled = consumer.available();
+        let mut ready = 0usize;
+        while let Ok(evt) = evt_rx.try_recv() {
+            if matches!(evt, WorkerEvent::Ready { .. }) {
+                ready += 1;
+            }
+        }
+        (filled, ready, next)
+    }
+
+    /// 用一个全新解码器完整解一遍，返回总帧数（基准值）。
+    fn full_decode_frames(path: &Path) -> usize {
+        let mut dec = open_decoder(path).unwrap();
+        let mut frames = 0usize;
+        while let Some(buf) = dec.next_buffer().unwrap() {
+            frames += buf.frames();
+        }
+        frames
+    }
+
+    /// 回归：单曲循环重播时，**已读到 EOF** 的解码器必须被丢弃并重开文件。
+    ///
+    /// 修复前 `decode_one` 只在 `start_ms > 0` 时 seek，`start_ms == 0` 时直接
+    /// 复用旧解码器；而 symphonia 的 `next_packet()` 在 EOF 之后**永久返回
+    /// `Ok(None)`**，于是预读阶段一个样本都不推、立刻再次判定 EOF，控制面再次
+    /// 触发「播完」——形成「播完 → 重播 → 立刻播完」的死循环。
+    #[test]
+    fn reused_decoder_at_eof_is_rewound_when_start_ms_is_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tone.wav");
+        write_test_wav(&path, 44_100, 1.0);
+
+        // 先把一个解码器读到 EOF。
+        let mut dec = open_decoder(&path).unwrap();
+        let mut frames = 0usize;
+        while let Some(buf) = dec.next_buffer().unwrap() {
+            frames += buf.frames();
+        }
+        assert!(frames > 40_000, "1 秒 44.1kHz 应解出约 44100 帧，实际 {frames}");
+        // 再取一次，确认 symphonia 在 EOF 之后不会回绕。
+        assert!(
+            dec.next_buffer().unwrap().is_none(),
+            "前提：symphonia 在 EOF 之后应永久返回 None"
+        );
+
+        let (filled, ready, _next) = run_decode_once(&path, 0, Some((path.clone(), dec)));
+
+        assert_eq!(ready, 1, "应发出一次 Ready 事件");
+        assert!(
+            filled > 40_000,
+            "重播必须真的推出样本（修复前为 0 → 立刻再判 EOF → 死循环）：实际 {filled}"
+        );
+    }
+
+    /// 回归：解码器即使**不在** EOF，`start_ms == 0` 也必须**从头**开始，
+    /// 而不是「从当前位置继续」。
+    #[test]
+    fn reused_decoder_midstream_starts_from_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tone.wav");
+        // 取 3 秒：保证 symphonia 不会把整段塞进第一个 packet，
+        // 「读一块之后停在文件中间」这个前提才成立。
+        write_test_wav(&path, 44_100, 3.0);
+
+        let full_frames = full_decode_frames(&path);
+        assert!(
+            full_frames > 130_000,
+            "基准：3 秒 44.1kHz 应有约 132300 帧，实际 {full_frames}"
+        );
+
+        // 只读一块，让解码器停在文件中间。
+        let mut dec = open_decoder(&path).unwrap();
+        let first_buf = dec.next_buffer().unwrap().expect("应解出第一块");
+        let consumed = first_buf.frames();
+        assert!(consumed > 0, "第一块不应为空");
+
+        let (filled, ready, _next) = run_decode_once(&path, 0, Some((path.clone(), dec)));
+
+        assert_eq!(ready, 1);
+        // 无论第一块有多大，修复后都必须**重新解出整段**；
+        // 修复前只会解出「第一块之后的剩余部分」（若第一块已读完则是 0）。
+        assert_eq!(
+            filled, full_frames,
+            "start_ms == 0 必须从头重新解码整段（{full_frames} 帧）；\
+             修复前只会解出第一块之后的剩余部分（已消耗 {consumed} 帧），实际 {filled}"
+        );
+    }
+
+    /// 回归：单曲循环「播完 → 重播」必须真的推出数据，而不是再来一次 EOF。
+    ///
+    /// 完整复现死循环链条：第一轮 `decode_one` 读到 EOF 并把解码器交回
+    /// （`WorkerState::current`），第二轮用**同一路径 + `start_ms = 0`** 再调一次。
+    /// 修复前第二轮 `pushed == 0`、立刻再判 EOF，控制面无限循环
+    /// （表现为播放键不停跳动却不出声）。
+    #[test]
+    fn loop_one_replay_emits_data_not_another_eof() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tone.wav");
+        write_test_wav(&path, 44_100, 1.0);
+
+        // 第一轮：正常播放到 EOF，解码器交回给解码线程。
+        let (first_filled, first_ready, next) = run_decode_once(&path, 0, None);
+        assert_eq!(first_ready, 1, "第一轮应发出 Ready");
+        assert!(first_filled > 40_000, "第一轮应解出整段：{first_filled}");
+        let reused = next.expect("第一轮结束应交回可复用解码器");
+
+        // 第二轮：单曲循环用同一路径 + start_ms = 0 重播。
+        let (second_filled, second_ready, _next2) = run_decode_once(&path, 0, Some(reused));
+
+        assert_eq!(second_ready, 1, "第二轮同样要发 Ready");
+        assert!(
+            second_filled > 40_000,
+            "重播必须真的推出样本（修复前为 0 → 立刻再判 EOF → 死循环）：实际 {second_filled}"
+        );
     }
 }

@@ -90,6 +90,11 @@ impl Resampler {
         self.in_rate
     }
 
+    /// 内部输入缓冲里**尚未被消费**的样本数（诊断用）。
+    pub fn buffered_samples(&self) -> usize {
+        self.pending.len().saturating_sub(self.pending_pos)
+    }
+
     /// 目标（设备）采样率。
     pub fn output_rate(&self) -> u32 {
         self.out_rate
@@ -103,27 +108,47 @@ impl Resampler {
     /// 换曲时更新源采样率。
     ///
     /// 只调整比率，不重建对象，因此**不分配内存**。
+    ///
+    /// **刻意不做「比率未变就早退」**：rubato 的 `Resampler::reset()` 与
+    /// `Adjustable::set_resample_ratio` 都可能改动内部状态，本结构体的
+    /// `in_rate` 字段并不总是与 rubato 内部的实际比率一致。早退会让
+    /// 「外部认为已经设过」而「内部其实已被复位」的情况**永久错位**，
+    /// 表现为换曲 / seek 之后源采样率被当成 1:1 直通（音调升高、音色异常）。
+    /// 重复施加同一个比率是幂等的，代价只有一次算术运算，因此这里无条件重设。
     pub fn set_input_rate(&mut self, in_rate: u32) {
-        let in_rate = in_rate.max(1);
-        if in_rate == self.in_rate {
-            return;
+        self.in_rate = in_rate.max(1);
+        self.apply_ratio(false);
+    }
+
+    /// 清空内部缓冲并复位滤波器状态（seek / 换源后调用）。
+    ///
+    /// **必须同时重新施加比率**：只复位不重设时，rubato 内部的
+    /// `resample_ratio` 未必保留（定性结论见本模块测试
+    /// `rubato_inner_reset_ratio_characterization`），
+    /// 一旦被复位成构造时的 1.0，「44.1k 源 → 48k 设备」就会退化成 1:1 直通。
+    pub fn reset(&mut self) {
+        self.apply_ratio(true);
+    }
+
+    /// 把当前 `out_rate / in_rate` 重新施加到 rubato（纯算术，零分配）。
+    ///
+    /// - `reset = true`：先清空输入缓冲与滤波器状态（换源 / seek）；
+    /// - `reset = false`：只改比率，保留已缓冲的样本（同一首曲目内微调）。
+    ///
+    /// 比率越界时静默保持原比率，**绝不 panic**（回调内红线 2）。
+    fn apply_ratio(&mut self, reset: bool) {
+        if reset {
+            self.pending.clear();
+            self.pending_pos = 0;
+            self.inner.reset();
         }
-        self.in_rate = in_rate;
-        let ratio = f64::from(self.out_rate) / f64::from(in_rate);
+        let ratio = f64::from(self.out_rate) / f64::from(self.in_rate);
         if let Some(adj) = self.inner.as_adjustable() {
-            // 比率越界时静默保持原比率，绝不 panic。
             let _ = adj.set_resample_ratio(
                 ratio.clamp(1.0 / MAX_RELATIVE_RATIO, MAX_RELATIVE_RATIO),
                 false,
             );
         }
-    }
-
-    /// 清空内部缓冲并复位滤波器状态（seek / 换源后调用）。
-    pub fn reset(&mut self) {
-        self.pending.clear();
-        self.pending_pos = 0;
-        self.inner.reset();
     }
 
     /// 把 `input`（设备声道、源采样率）重采样后追加到 `output`（设备采样率）。
@@ -347,5 +372,132 @@ mod tests {
         let mut out: Vec<f32> = Vec::with_capacity(32_768);
         r.process(&input, &mut out);
         assert!(!out.is_empty());
+    }
+
+    /// 回归护栏：`reset()` 之后比率必须保持不变。
+    ///
+    /// 喂 1 秒 44.1kHz 立体声（88 200 样本）→ 48kHz 输出应约 96 000 样本。
+    /// `reset()` 之后再喂同样的音频，输出长度必须仍然约 96 000；
+    /// 若比率被复位成 1.0，输出会退化成与输入等长（88 200）。
+    #[test]
+    fn ratio_survives_reset() {
+        let mut r = Resampler::new(48_000, 2).unwrap();
+        r.set_input_rate(44_100);
+        assert!(r.is_active());
+        let input = tone(440.0, 44_100, 44_100, 2);
+        assert_eq!(input.len(), 88_200);
+
+        let mut first: Vec<f32> = Vec::with_capacity(262_144);
+        r.process(&input, &mut first);
+
+        r.reset();
+
+        let mut second: Vec<f32> = Vec::with_capacity(262_144);
+        r.process(&input, &mut second);
+
+        println!(
+            "ratio_survives_reset: input={} first={} second={}",
+            input.len(),
+            first.len(),
+            second.len()
+        );
+
+        assert!(
+            first.len() > input.len(),
+            "48k 输出应多于 44.1k 输入：first={} input={}",
+            first.len(),
+            input.len()
+        );
+        let drift = (second.len() as f64 - first.len() as f64).abs() / first.len() as f64;
+        assert!(
+            drift < 0.02,
+            "reset() 之后比率必须保持不变：first={} second={}（相对漂移 {drift:.4}）",
+            first.len(),
+            second.len()
+        );
+        // 显式排除「比率被复位成 1.0」这种退化（输出会与输入等长）。
+        assert!(
+            second.len() > input.len() / 20 * 21,
+            "reset() 之后不应退化成 1:1 直通：second={} input={}",
+            second.len(),
+            input.len()
+        );
+    }
+
+    /// 去掉 `set_input_rate` 早退之后的回归护栏。
+    ///
+    /// 人为把 rubato 内部比率改回 1.0（模拟「内部状态与 `in_rate` 字段脱节」），
+    /// 然后用**同一个** `in_rate` 再调一次 `set_input_rate`：
+    /// 修复前会早退，比率永久停在 1.0；修复后必须重新施加。
+    #[test]
+    fn set_input_rate_reapplies_ratio_even_when_unchanged() {
+        let mut r = Resampler::new(48_000, 2).unwrap();
+        r.set_input_rate(44_100);
+        let input = tone(440.0, 44_100, 44_100, 2);
+
+        // 人为破坏内部比率（外部 `in_rate` 字段仍是 44_100）。
+        if let Some(adj) = r.inner.as_adjustable() {
+            adj.set_resample_ratio(1.0, false).unwrap();
+        }
+        r.pending.clear();
+        r.pending_pos = 0;
+
+        // 比率「未变」，但必须被重新施加。
+        r.set_input_rate(44_100);
+
+        let mut out: Vec<f32> = Vec::with_capacity(262_144);
+        r.process(&input, &mut out);
+        assert!(
+            out.len() > input.len() / 20 * 21,
+            "set_input_rate 必须重新施加比率：out={} input={}",
+            out.len(),
+            input.len()
+        );
+    }
+
+    /// 定性 rubato `Async::reset()` 是否会把内部 `resample_ratio` 复位成构造值。
+    ///
+    /// 这里**绕过本结构体的修复**（`Resampler::reset` 已经会重新施加比率），
+    /// 直接对 `inner` 调 `reset()`，复现修复前「只复位不重设」的路径：
+    /// - `second ≈ first` → rubato 保留了比率；
+    /// - `second ≈ input` → rubato 把比率复位成了 1.0。
+    ///
+    /// 断言只要求落在这两种已知行为之一（排除第三种未知行为），
+    /// 具体数值打印在测试输出里，供 CI 日志判读。
+    #[test]
+    fn rubato_inner_reset_ratio_characterization() {
+        let mut r = Resampler::new(48_000, 2).unwrap();
+        r.set_input_rate(44_100);
+        let input = tone(440.0, 44_100, 44_100, 2);
+
+        let mut first: Vec<f32> = Vec::with_capacity(262_144);
+        r.process(&input, &mut first);
+
+        // 绕过 `Resampler::reset()`（它会重新施加比率），只复位 rubato 内部状态。
+        r.pending.clear();
+        r.pending_pos = 0;
+        r.inner.reset();
+
+        let mut second: Vec<f32> = Vec::with_capacity(262_144);
+        r.process(&input, &mut second);
+
+        println!(
+            "rubato_inner_reset_ratio_characterization: input={} first={} second={}",
+            input.len(),
+            first.len(),
+            second.len()
+        );
+
+        let preserved = (second.len() as f64 - first.len() as f64).abs()
+            <= first.len() as f64 * 0.02;
+        let reset_to_one =
+            (second.len() as f64 - input.len() as f64).abs() <= input.len() as f64 * 0.02;
+        assert!(
+            preserved || reset_to_one,
+            "rubato reset() 后输出长度既不等于「比率保留」（{}）也不等于「比率复位为 1.0」（{}），实际 {}",
+            first.len(),
+            input.len(),
+            second.len()
+        );
     }
 }
