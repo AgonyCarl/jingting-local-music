@@ -1684,12 +1684,6 @@ fn decode_one(
         }
     };
 
-    let props = decoder.props().clone();
-    let duration_ms = props
-        .duration
-        .map(|d| u64::try_from(d.as_millis()).unwrap_or(0))
-        .unwrap_or(0);
-
     // seek：先 Accurate，失败回退 Coarse（架构 §8「seek 失败回退 Coarse」）。
     let mut landed_ms = 0u64;
     if start_ms > 0 {
@@ -1727,6 +1721,16 @@ fn decode_one(
             }
         }
     }
+
+    // 时长必须用**最终**的解码器读：上面的 seek 失败重试可能已经把 `decoder`
+    // 换成了重开的 `fresh`，而 `open_decoder` 内部会 `probe_format()` 修正
+    // `sample_rate` / `channels`，重开后的属性理论上可能与复用的不同。
+    // （同路径文件两次 `open` 之间内容不变，实际不会出错，但留着是隐患。）
+    let duration_ms = decoder
+        .props()
+        .duration
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(0))
+        .unwrap_or(0);
 
     if shared.generation.load(Ordering::Acquire) != generation {
         return Some((path.to_path_buf(), decoder));
