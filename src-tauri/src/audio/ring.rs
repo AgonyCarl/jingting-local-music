@@ -201,7 +201,11 @@ mod tests {
         assert_eq!(c.discard_scratch.len(), 1024, "小 ring 应按容量收缩");
 
         let (_p2, c2) = create(1 << 17);
-        assert_eq!(c2.discard_scratch.len(), DISCARD_CHUNK, "大 ring 应取满块大小");
+        assert_eq!(
+            c2.discard_scratch.len(),
+            DISCARD_CHUNK,
+            "大 ring 应取满块大小"
+        );
     }
 
     #[test]
