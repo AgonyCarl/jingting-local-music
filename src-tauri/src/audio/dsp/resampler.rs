@@ -95,6 +95,26 @@ impl Resampler {
         self.pending.len().saturating_sub(self.pending_pos)
     }
 
+    /// rubato 下一次处理**实际**需要的输入帧数（诊断用，纯字段读，零分配）。
+    ///
+    /// **这是判断「rubato 内部比率是否真的生效」的唯一可信代理指标**：
+    /// [`Resampler::input_rate`] 读的是本结构体自己的 `in_rate` 字段，
+    /// 即使 rubato 内部比率与它脱节（本 PR 修的那类 bug）也照样返回正确的值，
+    /// 因此**无法暴露脱节**。而 `input_frames_next()` 是 rubato 按**内部**
+    /// `resample_ratio` 算出来的，外部字段骗不了它。
+    ///
+    /// 固定输出块 [`CHUNK_FRAMES`] = 1024 帧时，源率与设备率的差异会直接反映
+    /// 在这个数字上（`last_index` 与插值器长度是公共加项，两者相消）：
+    ///
+    /// - 44.1k → 48k（比率 1.0884）：约 `1024 / 1.0884` ≈ **941** 帧
+    /// - 1:1 直通（比率 1.0，即比率被复位后的状态）：**1024** 帧
+    ///
+    /// 两者相差约 `1024 × (1 − 1/1.0884)` ≈ **83** 帧 —— 诊断日志里看到这个
+    /// 差值就说明内部比率生效；看到两者相等就说明比率被复位成了 1.0。
+    pub fn next_input_frames(&self) -> usize {
+        self.inner.input_frames_next()
+    }
+
     /// 目标（设备）采样率。
     pub fn output_rate(&self) -> u32 {
         self.out_rate
@@ -475,6 +495,42 @@ mod tests {
             "set_input_rate 必须重新施加比率：out={} input={}",
             out.len(),
             input.len()
+        );
+    }
+
+    /// 护栏：[`Resampler::next_input_frames`] 必须反映 rubato 的**内部**比率，
+    /// 而不是本结构体自己的 `in_rate` 字段。
+    ///
+    /// 固定输出块 [`CHUNK_FRAMES`] = 1024 帧时，44.1k→48k（比率 1.0884）每个输出块
+    /// 只需要约 `1024 / 1.0884` ≈ 941 个输入帧，1:1 直通需要 1024 个；两者相差
+    /// `1024 × (1 − 1/1.0884)` ≈ **83** 帧（`last_index` 与插值器长度是公共加项，
+    /// 两者相消）。
+    ///
+    /// 若这个方法退化成「只读外部字段」，差值会变成 0，诊断日志就失去判读价值。
+    #[test]
+    fn next_input_frames_reflects_internal_ratio() {
+        let mut r = Resampler::new(48_000, 2).unwrap();
+
+        // 1:1 直通（比率 1.0）。
+        r.set_input_rate(48_000);
+        assert!(!r.is_active());
+        let passthrough = r.next_input_frames();
+
+        // 44.1k → 48k（比率 1.0884）。全程不 process，`last_index` 保持构造值，
+        // 因此两次读数的差值只由比率决定。
+        r.set_input_rate(44_100);
+        assert!(r.is_active());
+        let upsampling = r.next_input_frames();
+
+        assert!(
+            upsampling < passthrough,
+            "比率 > 1 时每个输出块需要的输入帧更少：upsampling={upsampling} passthrough={passthrough}"
+        );
+        let gap = passthrough - upsampling;
+        assert!(
+            (40..=120).contains(&gap),
+            "差值应约 1024 × (1 − 1/1.0884) ≈ 83 帧；实际 {gap}\
+             （passthrough={passthrough} upsampling={upsampling}）"
         );
     }
 

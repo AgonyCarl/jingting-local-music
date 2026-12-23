@@ -197,7 +197,7 @@ struct Shared {
     underrun_streak: AtomicU32,
     /// DSP 链累计丢弃的样本数（诊断用；回调线程只写，控制面只读）。
     dsp_dropped: AtomicU64,
-    /* ---- 以下 6 个是纯诊断量：回调线程只 `store`，ticker 每 250ms 读出来打日志 ---- */
+    /* ---- 以下 7 个是纯诊断量：回调线程只 `store`，ticker 每 250ms 读出来打日志 ---- */
     /// 诊断：回调侧重采样器当前是否生效（源率 ≠ 设备率）。
     diag_resample_active: AtomicBool,
     /// 诊断：回调侧重采样器的输入（源）采样率。
@@ -210,6 +210,13 @@ struct Shared {
     diag_ring_available: AtomicU32,
     /// 诊断：DSP 输出积压缓冲里尚未消费的样本数。
     diag_outbox_backlog: AtomicU32,
+    /// 诊断：rubato 下一次处理**实际**需要的输入帧数。
+    ///
+    /// **这是唯一能暴露「外部 `in_rate` 与 rubato 内部比率脱节」的指标**：
+    /// `diag_resampler_in_rate` 读的是我们自己的字段，rubato 内部比率被复位
+    /// 成 1.0 时它照样返回 44100，看起来一切正常；而这个值由 rubato 按**内部**
+    /// `resample_ratio` 算出，44.1k→48k 约 941、1:1 直通为 1024。
+    diag_next_input_frames: AtomicU32,
 }
 
 /// 原子 `f32` 读取。
@@ -256,6 +263,7 @@ impl Shared {
             diag_pending_samples: AtomicU32::new(0),
             diag_ring_available: AtomicU32::new(0),
             diag_outbox_backlog: AtomicU32::new(0),
+            diag_next_input_frames: AtomicU32::new(0),
         }
     }
 
@@ -1259,6 +1267,7 @@ impl PlaybackEngine {
             resample_active = self.shared.diag_resample_active.load(Ordering::Relaxed),
             resampler_in_rate = self.shared.diag_resampler_in_rate.load(Ordering::Relaxed),
             resampler_out_rate = self.shared.diag_resampler_out_rate.load(Ordering::Relaxed),
+            next_input_frames = self.shared.diag_next_input_frames.load(Ordering::Relaxed),
             pending_samples = self.shared.diag_pending_samples.load(Ordering::Relaxed),
             ring_available = self.shared.diag_ring_available.load(Ordering::Relaxed),
             outbox_backlog = self.shared.diag_outbox_backlog.load(Ordering::Relaxed),
@@ -1437,8 +1446,14 @@ fn build_sink(
                 u32::try_from(r.buffered_samples()).unwrap_or(u32::MAX),
                 Ordering::Relaxed,
             );
+            // rubato 内部比率的唯一可信代理指标（详见 `Resampler::next_input_frames`）。
+            shared.diag_next_input_frames.store(
+                u32::try_from(r.next_input_frames()).unwrap_or(u32::MAX),
+                Ordering::Relaxed,
+            );
         } else {
             shared.diag_resample_active.store(false, Ordering::Relaxed);
+            shared.diag_next_input_frames.store(0, Ordering::Relaxed);
         }
         shared.diag_ring_available.store(
             u32::try_from(consumer.available()).unwrap_or(u32::MAX),
